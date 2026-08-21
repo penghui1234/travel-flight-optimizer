@@ -1,0 +1,228 @@
+{
+  "version": 1,
+  "constraints": [
+    {
+      "id": "C-must-attend",
+      "kind": "hard",
+      "type": "must_attend",
+      "params": {
+        "filter": {
+          "出席意向": "出席",
+          "国际交通": "公司安排"
+        }
+      },
+      "description": "仅出席且公司安排的人进入分配",
+      "source": "规则A30"
+    },
+    {
+      "id": "C-same-huji-same-flight",
+      "kind": "hard",
+      "type": "same_group_same_assignment",
+      "params": {
+        "group_by": "户籍号",
+        "target": "flight_pair"
+      },
+      "description": "同一户籍号下的所有人员必须同一航班",
+      "source": "规则A4"
+    },
+    {
+      "id": "C-same-city-same-port",
+      "kind": "hard",
+      "type": "same_group_same_field",
+      "params": {
+        "group_by": "属地城市",
+        "target_field": "flight_pair.口岸"
+      },
+      "description": "同一属地城市必须在同一口岸",
+      "source": "规则A4"
+    },
+    {
+      "id": "C-cabin-eligibility",
+      "kind": "hard",
+      "type": "cabin_eligibility",
+      "params": {
+        "person_field": "可乘坐舱位",
+        "mapping": {
+          "头等舱": [
+            "F",
+            "C",
+            "Y"
+          ],
+          "商务舱": [
+            "C",
+            "Y"
+          ],
+          "经济舱": [
+            "Y"
+          ]
+        }
+      },
+      "description": "按可乘坐舱位分配，不可升舱，可降舱",
+      "source": "规则A5"
+    },
+    {
+      "id": "C-vip12-min-c",
+      "kind": "hard",
+      "type": "cabin_min",
+      "params": {
+        "if": {
+          "职级": [
+            "VIP1",
+            "VIP2"
+          ]
+        },
+        "min_cabin": "C"
+      },
+      "description": "VIP1/VIP2必须至少商务舱",
+      "source": "规则A5"
+    },
+    {
+      "id": "C-cap80",
+      "kind": "hard",
+      "type": "capacity_ratio",
+      "params": {
+        "target": "flight",
+        "by_cabin": true,
+        "max_ratio": 0.8
+      },
+      "description": "同一航班每舱分配人数不超过该舱总机位的80%",
+      "source": "规则A14"
+    },
+    {
+      "id": "C-pool-tolerance",
+      "kind": "hard",
+      "type": "pool_capacity_with_tolerance",
+      "params": {
+        "pool_by": [
+          "口岸",
+          "批次"
+        ],
+        "tolerance": 10
+      },
+      "description": "同一口岸同批次多航司时接受-10个机位缺口",
+      "source": "规则A8"
+    },
+    {
+      "id": "C-no-lcc-if-alternatives",
+      "kind": "soft",
+      "type": "forbidden_for_subset",
+      "params": {
+        "resource_filter": {
+          "是否廉航": true
+        },
+        "exception": {
+          "属地城市_in": [
+            "北京"
+          ]
+        },
+        "weight": 200
+      },
+      "description": "尽量不使用廉航，如必须使用只能安排口岸本地及周边城市人员",
+      "source": "规则A15"
+    },
+    {
+      "id": "C-prefer-nearest-port",
+      "kind": "soft",
+      "type": "prefer_match",
+      "params": {
+        "prefer": "口岸城市=属地城市",
+        "weight": 150
+      },
+      "description": "优先匹配离属地城市最近的口岸",
+      "source": "规则A6"
+    },
+    {
+      "id": "C-outbound-time-window",
+      "kind": "soft",
+      "type": "prefer_attr_window",
+      "params": {
+        "direction": "去程",
+        "field": "抵达",
+        "window": [
+          "12:00",
+          "18:00"
+        ],
+        "weight": 80
+      },
+      "description": "去程尽量避免早于12点或晚于18点抵达",
+      "source": "规则A16"
+    },
+    {
+      "id": "C-return-time-window",
+      "kind": "soft",
+      "type": "prefer_attr_window",
+      "params": {
+        "direction": "回程",
+        "field": "起飞",
+        "window": [
+          "10:00",
+          "14:00"
+        ],
+        "weight": 80
+      },
+      "description": "回程尽量避免早于10点或晚于14点出发",
+      "source": "规则A16"
+    },
+    {
+      "id": "C-staff-follow-abo",
+      "kind": "hard",
+      "type": "linked_assignment",
+      "params": {
+        "follower": {
+          "身份": "员工"
+        },
+        "leader": {
+          "身份": "ABO"
+        },
+        "link_field": "属地城市",
+        "fallback_field": "城市群"
+      },
+      "description": "员工要和本属地城市ABO安排在同一航班，如无则同城市群",
+      "source": "规则A17"
+    },
+    {
+      "id": "C-same-city-same-flight-soft",
+      "kind": "soft",
+      "type": "prefer_match",
+      "params": {
+        "prefer": "同属地城市尽量同航班",
+        "group_by": "属地城市",
+        "weight": 60
+      },
+      "description": "同一属地城市尽量同一航班",
+      "source": "规则A4"
+    },
+    {
+      "id": "C-nearest-port",
+      "kind": "soft",
+      "type": "nearest_port",
+      "params": {"metric": "综合", "weight": 1},
+      "description": "优先选择国内联程费用和耗时更低的口岸",
+      "source": "规则A6/A12"
+    },
+    {
+      "id": "C-connection-required",
+      "kind": "hard",
+      "type": "connection_required",
+      "params": {"missing_is_hard": true},
+      "description": "属地城市必须有到口岸的国内联程",
+      "source": "规则A12"
+    },
+    {
+      "id": "C-avoid-backtracking",
+      "kind": "soft",
+      "type": "avoid_backtracking",
+      "params": {"weight": 100},
+      "description": "尽量避免倒飞路线",
+      "source": "规则A13"
+    },
+    {
+      "id": "C-y-only-port-fallback",
+      "kind": "hard",
+      "type": "y_only_port_fallback",
+      "params": {"group_by": "属地城市"},
+      "description": "Y-only口岸存在时，同城市人员统一安排到该口岸",
+      "source": "规则A11"
+    }
+  ]
+}

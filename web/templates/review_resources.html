@@ -1,0 +1,544 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.stat-row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+.stat { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 8px; padding: 16px 24px; text-align: center; color: white; min-width: 120px; }
+.stat .num { font-size: 2rem; font-weight: 700; margin-bottom: 4px; }
+.stat .lbl { font-size: 0.85rem; opacity: 0.9; }
+.table-wrap { overflow-x: auto; margin: 16px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+thead th { background: #f1f5f9; padding: 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
+tbody td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+tbody tr:hover { background: #f8fafc; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+.badge-vip1 { background: #fef3c7; color: #92400e; }
+.badge-vip2 { background: #dbeafe; color: #1e40af; }
+.badge-vip3 { background: #e0e7ff; color: #3730a3; }
+.badge-vip4 { background: #e0f2fe; color: #075985; }
+.badge-abo { background: #dcfce7; color: #166534; }
+.tab-buttons { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 2px solid #e2e8f0; }
+.tab-buttons button { background: #f8fafc; border: 1px solid transparent; border-bottom: 3px solid transparent; border-radius: 8px 8px 0 0; padding: 11px 20px; cursor: pointer; font-size: 0.9rem; color: #64748b; margin-bottom: -2px; transition: background .15s, color .15s, border-color .15s, box-shadow .15s; }
+.tab-buttons button:hover { background: #eef2ff; color: #4f46e5; }
+.tab-buttons button.active { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; border-bottom-color: #4f46e5; font-weight: 700; box-shadow: 0 -1px 4px rgba(79,70,229,.12); }
+.tab-buttons button:focus-visible { outline: 3px solid rgba(99,102,241,.35); outline-offset: 1px; }
+.tab-content { display: none; }
+.tab-content.active { display: block; }
+.resource-actions { margin-top: 0 !important; margin-bottom: 12px; }
+.pagination { display: flex; gap: 6px; justify-content: center; margin-top: 16px; align-items: center; }
+.pagination button { padding: 6px 12px; border: 1px solid #cbd5e1; background: white; cursor: pointer; border-radius: 4px; font-size: 0.85rem; }
+.pagination button:hover { background: #f1f5f9; }
+.pagination button.active { background: #6366f1; color: white; border-color: #6366f1; }
+.pagination button:disabled { opacity: 0.5; cursor: not-allowed; }
+.pagination .page-info { font-size: 0.85rem; color: #64748b; margin: 0 8px; }
+.btn-add { background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 0.85rem; }
+.btn-add:hover { background: #d1fae5; }
+.added-count { font-size: 0.8rem; color: #047857; margin-left: 10px; }
+.add-field { margin-bottom: 12px; }
+.add-field label { display: block; font-size: 0.82rem; color: #475569; margin-bottom: 4px; }
+.add-field input { width: 100%; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 0.88rem; }
+.new-row { background: #f0fdf4; }
+{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>核对资源</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:20px">
+    以下是从上传文件中整理出的人员、航班等数据。请核对数量与内容，可直接编辑、删除或新增。核对无误后点击底部"确认"。
+  </p>
+
+  {% if llm_resources and llm_resources.resources %}
+  {% set r = llm_resources.resources %}
+  <div class="stat-row">
+    <div class="stat"><div class="num">{{ r.person|length }}</div><div class="lbl">人员</div></div>
+    <div class="stat" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);"><div class="num">{{ r.flight|length }}</div><div class="lbl">航班</div></div>
+    <div class="stat" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);"><div class="num">{{ r.flight_pair|length }}</div><div class="lbl">去返程组合</div></div>
+    <div class="stat" style="background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);"><div class="num">{{ r.connection|length }}</div><div class="lbl">中转接驳</div></div>
+    <div class="stat" style="background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);"><div class="num">{{ r.airline|length }}</div><div class="lbl">航空公司</div></div>
+  </div>
+
+  <div class="tab-buttons">
+    <button type="button" class="active" onclick="showTab(0)">人员 ({{ r.person|length }})</button>
+    <button type="button" onclick="showTab(1)">航班 ({{ r.flight|length }})</button>
+    <button type="button" onclick="showTab(2)">去返程组合 ({{ r.flight_pair|length }})</button>
+    <button type="button" onclick="showTab(3)">中转接驳 ({{ r.connection|length }})</button>
+    <button type="button" onclick="showTab(4)">航空公司 ({{ r.airline|length }})</button>
+  </div>
+
+  <!-- Tab 0: 人员 -->
+  <div class="tab-content active" id="tab-0">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:80px">ID</th>
+            <th>城市</th>
+            <th>性质</th>
+            <th style="width:110px">出席意向</th>
+            <th>职级</th>
+            <th style="width:110px">舱位</th>
+            <th>交通</th>
+            <th>抵达日</th>
+            <th>离开日</th>
+            <th style="width:56px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="person-tbody">
+          {% for p in r.person %}
+          <tr class="person-row" data-index="{{ loop.index0 }}" data-pid="{{ p.id }}">
+            <td><code style="font-size:0.75rem">{{ p.id }}</code></td>
+            <td>{{ p.get('attrs', {}).get('属地城市', p.get('attrs', {}).get('城市', '')) }}</td>
+            <td>{{ p.get('attrs', {}).get('性质', '') }}</td>
+            <td>
+              <input type="text" class="p-edit" data-field="出席意向"
+                     value="{{ p.get('attrs', {}).get('出席意向', '') }}"
+                     style="width:100px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;font-size:0.8rem">
+            </td>
+            <td><span class="badge badge-{{ p.get('attrs', {}).get('职级', 'vip4')|lower }}">{{ p.get('attrs', {}).get('职级', '') }}</span></td>
+            <td>
+              <input type="text" class="p-edit" data-field="可乘坐舱位"
+                     value="{{ p.get('attrs', {}).get('可乘坐舱位', '') }}"
+                     style="width:100px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;font-size:0.8rem">
+            </td>
+            <td>{{ p.get('attrs', {}).get('国际交通', '') }}</td>
+            <td style="font-size:0.8rem">{{ p.get('attrs', {}).get('规定抵达日', '') }}</td>
+            <td style="font-size:0.8rem">{{ p.get('attrs', {}).get('规定离开日', '') }}</td>
+            <td style="text-align:center">
+              <button type="button" title="删除该人员" onclick="delPerson(this)"
+                      style="background:#fee2e2;color:#991b1b;border:none;border-radius:4px;padding:3px 7px;cursor:pointer;font-size:0.78rem">删</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 分页控件 -->
+    <div class="pagination" id="person-pagination">
+      <button onclick="personFirstPage()">首页</button>
+      <button onclick="personPrevPage()">上一页</button>
+      <span class="page-info">第 <span id="person-page">1</span> 页 / 共 <span id="person-total-pages">1</span> 页</span>
+      <button onclick="personNextPage()">下一页</button>
+      <button onclick="personLastPage()">末页</button>
+      <select id="person-page-size" onchange="personChangePageSize()" style="margin-left:12px;padding:4px 8px">
+        <option value="20">20条/页</option>
+        <option value="50" selected>50条/页</option>
+        <option value="100">100条/页</option>
+        <option value="999999">全部</option>
+      </select>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn-add" onclick="openAddForm('person')">➕ 新增人员</button>
+      <span class="added-count" id="added-person"></span>
+    </div>
+  </div>
+
+  <!-- Tab 1: 航班 -->
+  <div class="tab-content" id="tab-1">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>航班号</th>
+            <th>出发地</th>
+            <th>目的地</th>
+            <th>日期</th>
+            <th>起飞时间</th>
+            <th>到达时间</th>
+            <th>舱位</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in r.flight %}
+          <tr>
+            <td><strong>{{ f.id }}</strong></td>
+            <td>{{ f.get('attrs', {}).get('出发地', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('目的地', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('日期', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('起飞时间', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('到达时间', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('航司', '') }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn-add" onclick="openAddForm('flight')">➕ 新增航班</button>
+      <span class="added-count" id="added-flight"></span>
+    </div>
+  </div>
+
+  <!-- Tab 2: 航班对 -->
+  <div class="tab-content" id="tab-2">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>去程航班</th>
+            <th>回程航班</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for fp in r.flight_pair %}
+          <tr>
+            <td><strong>{{ fp.id }}</strong></td>
+            <td>{{ fp.get('attrs', {}).get('outbound', fp.get('outbound', '')) }}</td>
+            <td>{{ fp.get('attrs', {}).get('return', fp.get('return', '')) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn-add" onclick="openAddForm('flight_pair')">➕ 新增去返程组合</button>
+      <span class="added-count" id="added-flight_pair"></span>
+    </div>
+  </div>
+
+  <!-- Tab 3: 联程 -->
+  <div class="tab-content" id="tab-3">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>第一段</th>
+            <th>第二段</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in r.connection %}
+          <tr>
+            <td><strong>{{ c.id }}</strong></td>
+            <td>{{ c.get('attrs', {}).get('第一段', '') }}</td>
+            <td>{{ c.get('attrs', {}).get('第二段', '') }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn-add" onclick="openAddForm('connection')">➕ 新增中转接驳</button>
+      <span class="added-count" id="added-connection"></span>
+    </div>
+  </div>
+
+  <!-- Tab 4: 航司 -->
+  <div class="tab-content" id="tab-4">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>航司代码</th>
+            <th>是否廉航</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in r.airline %}
+          <tr>
+            <td><strong>{{ a.id }}</strong></td>
+            <td>{{ '是' if a.get('attrs', {}).get('is_lcc', False) else '否' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:12px">
+      <button type="button" class="btn-add" onclick="openAddForm('airline')">➕ 新增航空公司</button>
+      <span class="added-count" id="added-airline"></span>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- 新增资源弹层（JS 按类型动态生成字段） -->
+  <div id="addModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:50;align-items:center;justify-content:center">
+    <div style="background:#fff;border-radius:10px;padding:24px;width:min(560px,92vw);max-height:88vh;overflow:auto">
+      <h3 id="addModalTitle" style="font-size:1rem;margin-bottom:16px">新增</h3>
+      <div id="addModalFields"></div>
+      <div style="display:flex;gap:10px;margin-top:20px;justify-content:flex-end">
+        <button type="button" class="btn" style="background:#e2e8f0;color:#475569" onclick="closeAddForm()">取消</button>
+        <button type="button" class="btn btn-success" onclick="confirmAdd()">确认添加</button>
+      </div>
+    </div>
+  </div>
+
+  <form method="post" id="resForm" onsubmit="return applyEditsBeforeSubmit()">
+    <div style="margin-top:24px;padding:16px 20px;background:#f8fafc;border-radius:8px;border:1px solid #e2e8f0;font-size:0.82rem;color:#64748b">
+      请在上方表格中核对资源；人员可直接编辑出席意向和舱位，也可以删除或新增资源。
+    </div>
+
+    <!-- 实际提交字段：默认由表格编辑构建，勾选高级编辑时用文本框内容 -->
+    <input type="hidden" name="resources_json" id="resourcesJsonField">
+
+    <div style="margin-top:20px;display:flex;gap:10px">
+      <button class="btn btn-success" type="submit">确认并开始分配</button>
+      <a href="/session/{{ sid }}" class="btn" style="background:#e2e8f0;color:#475569">返回</a>
+    </div>
+  </form>
+</div>
+
+<!-- 原始资源数据（供表格编辑构建提交 JSON）。
+     用 tojson 安全嵌入 <script>，避免 Jinja 把引号转成 HTML 实体导致 JSON.parse 失败 -->
+<script id="origResources" type="application/json">{{ llm_resources | tojson }}</script>
+
+<script>
+// Tab 切换
+function showTab(index) {
+  const tabs = document.querySelectorAll('.tab-content');
+  const buttons = document.querySelectorAll('.tab-buttons button');
+  tabs.forEach((tab, i) => {
+    const active = i === index;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-hidden', active ? 'false' : 'true');
+  });
+  buttons.forEach((btn, i) => {
+    const active = i === index;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+}
+
+// 新增操作栏置于表格上方；人员分页保持在表格下方。
+function moveAddControlsAboveTables() {
+  document.querySelectorAll('.tab-content').forEach(tab => {
+    const tableWrap = tab.querySelector('.table-wrap');
+    const addButton = tab.querySelector('.btn-add');
+    const addBar = addButton && addButton.parentElement;
+    if (!tableWrap || !addBar) return;
+    addBar.classList.add('resource-actions');
+    tableWrap.parentNode.insertBefore(addBar, tableWrap);
+  });
+}
+
+// ── 资源轻量 CRUD：删行 + 关键列编辑 ──
+const _deletedPids = new Set();
+function delPerson(btn) {
+  const row = btn.closest('.person-row');
+  if (!row) return;
+  _deletedPids.add(row.getAttribute('data-pid'));
+  row.style.display = 'none';
+  row.classList.add('row-deleted');
+}
+
+// ── 新增资源：按类型定义字段，弹层填写后追加 ──
+// 每个字段 {key, label, attr(是否放进 attrs，false=顶层如 id/outbound), type}
+const ADD_CONFIG = {
+  person: {
+    title: '新增人员',
+    fields: [
+      {key:'id', label:'ID（出席人姓名/编号）', attr:false},
+      {key:'属地城市', label:'属地城市', attr:true},
+      {key:'性质', label:'性质（如 ABO/特邀家属）', attr:true},
+      {key:'出席意向', label:'出席意向（出席/不出席）', attr:true},
+      {key:'职级', label:'职级（VIP1-5）', attr:true},
+      {key:'可乘坐舱位', label:'可乘坐舱位', attr:true},
+      {key:'户籍号', label:'户籍号', attr:true},
+    ],
+  },
+  flight: {
+    title: '新增航班',
+    fields: [
+      {key:'id', label:'航班号', attr:false},
+      {key:'航司', label:'航司', attr:true},
+      {key:'口岸', label:'口岸', attr:true},
+      {key:'方向', label:'方向（去程/回程）', attr:true},
+      {key:'日期', label:'日期 YYYY-MM-DD', attr:true},
+      {key:'出发', label:'出发城市', attr:true},
+      {key:'到达', label:'到达城市', attr:true},
+      {key:'F舱总机位', label:'F舱总机位', attr:true, type:'number', into:'总机位.F'},
+      {key:'C舱总机位', label:'C舱总机位', attr:true, type:'number', into:'总机位.C'},
+      {key:'Y舱总机位', label:'Y舱总机位', attr:true, type:'number', into:'总机位.Y'},
+      {key:'Y舱团队票价', label:'Y舱团队票价(元)', attr:true, type:'number', into:'团队票价.Y'},
+      {key:'税费', label:'税费(元/人)', attr:true, type:'number'},
+    ],
+  },
+  flight_pair: {
+    title: '新增去返程组合',
+    fields: [
+      {key:'id', label:'ID（如 PAIR-去-回）', attr:false},
+      {key:'outbound', label:'去程航班号', attr:false},
+      {key:'return', label:'回程航班号', attr:false},
+    ],
+  },
+  connection: {
+    title: '新增中转接驳',
+    fields: [
+      {key:'id', label:'ID（留空自动生成）', attr:false},
+      {key:'出发', label:'出发城市', attr:true},
+      {key:'口岸', label:'到达口岸', attr:true},
+      {key:'工具', label:'交通工具', attr:true},
+      {key:'耗时', label:'耗时(小时)', attr:true, type:'number'},
+      {key:'价格', label:'价格(元/人)', attr:true, type:'number'},
+    ],
+  },
+  airline: {
+    title: '新增航空公司',
+    fields: [
+      {key:'id', label:'航司代码（如 HU）', attr:false},
+      {key:'名称', label:'航空公司名称', attr:true},
+      {key:'是否廉航', label:'是否廉航（是/否）', attr:true, bool:true},
+    ],
+  },
+};
+// 已新增记录（按类型）
+const _added = {person:[], flight:[], flight_pair:[], connection:[], airline:[]};
+let _addType = null;
+
+function openAddForm(type) {
+  _addType = type;
+  const cfg = ADD_CONFIG[type];
+  document.getElementById('addModalTitle').textContent = cfg.title;
+  document.getElementById('addModalFields').innerHTML = cfg.fields.map((f, i) =>
+    `<div class="add-field"><label>${f.label}</label>
+     <input id="af_${i}" type="${f.type==='number'?'number':'text'}"></div>`
+  ).join('');
+  document.getElementById('addModal').style.display = 'flex';
+}
+function closeAddForm() {
+  document.getElementById('addModal').style.display = 'none';
+  _addType = null;
+}
+function confirmAdd() {
+  const type = _addType, cfg = ADD_CONFIG[type];
+  const rec = {attrs:{}};
+  cfg.fields.forEach((f, i) => {
+    let v = document.getElementById('af_' + i).value.trim();
+    if (v === '') return;
+    if (f.type === 'number') v = Number(v);
+    if (f.bool) v = (v === '是' || v === 'true' || v === '1');
+    if (f.attr) {
+      if (f.into) { // 嵌套，如 总机位.F
+        const [grp, sub] = f.into.split('.');
+        rec.attrs[grp] = rec.attrs[grp] || {};
+        rec.attrs[grp][sub] = v;
+      } else {
+        rec.attrs[f.key] = v;
+      }
+    } else {
+      rec[f.key] = v; // 顶层字段 id/outbound/return
+    }
+  });
+  // 校验 id（航班对/航司/航班/人员需要 id；联程可自动生成）
+  if (!rec.id && type !== 'connection') { alert('请填写 ID'); return; }
+  if (type === 'connection' && !rec.id) rec.id = 'CONN-NEW-' + (_added.connection.length + 1);
+  // 航司：is_lcc 兼容字段
+  if (type === 'airline') rec.attrs.is_lcc = !!rec.attrs['是否廉航'];
+  _added[type].push(rec);
+  const span = document.getElementById('added-' + type);
+  if (span) span.textContent = `（已新增 ${_added[type].length} 条，提交后生效）`;
+  closeAddForm();
+}
+
+// 提交前：把表格的删行/编辑/新增应用到原始 resources，写入隐藏字段
+function applyEditsBeforeSubmit() {
+  let data;
+  try {
+    data = JSON.parse(document.getElementById('origResources').textContent);
+  } catch (e) {
+    alert('原始资源数据解析失败：' + e);
+    return false;
+  }
+  data.resources = data.resources || {};
+  const persons = data.resources.person || [];
+  // 收集每行编辑（出席意向 / 可乘坐舱位），按 pid 索引
+  const edits = {};
+  document.querySelectorAll('.person-row').forEach(row => {
+    const pid = row.getAttribute('data-pid');
+    const e = {};
+    row.querySelectorAll('.p-edit').forEach(inp => { e[inp.getAttribute('data-field')] = inp.value; });
+    edits[pid] = e;
+  });
+  // 人员：过滤删除 + 应用编辑 + 追加新增
+  data.resources.person = persons.filter(p => !_deletedPids.has(String(p.id))).map(p => {
+    const e = edits[String(p.id)];
+    if (e) { p.attrs = p.attrs || {}; Object.assign(p.attrs, e); }
+    return p;
+  }).concat(_added.person);
+  // 其余资源：直接追加新增
+  ['flight','flight_pair','connection','airline'].forEach(t => {
+    data.resources[t] = (data.resources[t] || []).concat(_added[t]);
+  });
+  document.getElementById('resourcesJsonField').value = JSON.stringify(data);
+  return true;
+}
+
+// 人员列表分页
+let personCurrentPage = 1;
+let personPageSize = 50;
+let personTotalRows = 0;
+
+function initPersonPagination() {
+  const rows = document.querySelectorAll('.person-row');
+  personTotalRows = rows.length;
+  personUpdatePagination();
+}
+
+function personUpdatePagination() {
+  const rows = document.querySelectorAll('.person-row');
+  const totalPages = Math.ceil(personTotalRows / personPageSize);
+
+  // 隐藏所有行
+  rows.forEach(row => row.style.display = 'none');
+
+  // 显示当前页的行
+  const start = (personCurrentPage - 1) * personPageSize;
+  const end = start + personPageSize;
+  rows.forEach((row, index) => {
+    if (index >= start && index < end) {
+      row.style.display = '';
+    }
+  });
+
+  // 更新分页信息
+  document.getElementById('person-page').textContent = personCurrentPage;
+  document.getElementById('person-total-pages').textContent = totalPages;
+
+  // 更新按钮状态
+  const pagination = document.getElementById('person-pagination');
+  const buttons = pagination.querySelectorAll('button');
+  buttons[0].disabled = personCurrentPage === 1; // 首页
+  buttons[1].disabled = personCurrentPage === 1; // 上一页
+  buttons[2].disabled = personCurrentPage === totalPages; // 下一页
+  buttons[3].disabled = personCurrentPage === totalPages; // 末页
+}
+
+function personFirstPage() {
+  personCurrentPage = 1;
+  personUpdatePagination();
+}
+
+function personPrevPage() {
+  if (personCurrentPage > 1) {
+    personCurrentPage--;
+    personUpdatePagination();
+  }
+}
+
+function personNextPage() {
+  const totalPages = Math.ceil(personTotalRows / personPageSize);
+  if (personCurrentPage < totalPages) {
+    personCurrentPage++;
+    personUpdatePagination();
+  }
+}
+
+function personLastPage() {
+  personCurrentPage = Math.ceil(personTotalRows / personPageSize);
+  personUpdatePagination();
+}
+
+function personChangePageSize() {
+  personPageSize = parseInt(document.getElementById('person-page-size').value);
+  personCurrentPage = 1;
+  personUpdatePagination();
+}
+
+// 页面加载时初始化
+document.addEventListener('DOMContentLoaded', function() {
+  showTab(0);
+  moveAddControlsAboveTables();
+  initPersonPagination();
+});
+</script>
+{% endblock %}

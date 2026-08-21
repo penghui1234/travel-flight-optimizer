@@ -1,0 +1,25 @@
+{
+  "region": "<aws-region>",
+  "account": "<aws-account-id>",
+  "bucket": "<s3-bucket>",
+  "web_bucket": "<web-s3-bucket>",
+  "state_machine_arn": "<step-functions-state-machine-arn>",
+  "gateway_arn": "<agentcore-gateway-arn>",
+  "harness_ids": {
+    "cytsExtractConstraints": "<harness-id>",
+    "cytsValidateConstraints": "<harness-id>"
+  },
+  "web_url": "<web-url>",
+  "web_auth": "AWS_IAM",
+  "cloudfront_url": "<cloudfront-url>",
+  "api_url": "<api-url>",
+  "api_id": "<api-id>",
+  "users_table": "<users-table>",
+  "default_admin_email": "your-admin@example.com",
+  "cognito_user_pool_id": "<cognito-user-pool-id>",
+  "cognito_client_id": "<cognito-client-id>",
+  "cognito_domain": "<cognito-domain>",
+  "architecture": "arm64",
+  "solver_layer_arn": "<solver-layer-arn>",
+  "deployment_fingerprints": {}
+}

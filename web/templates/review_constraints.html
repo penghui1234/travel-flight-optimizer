@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.table-wrap { overflow-x: auto; margin: 20px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+thead th { background: #f1f5f9; padding: 12px 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
+tbody td { padding: 10px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+tbody tr:hover { background: #f8fafc; }
+.badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+.badge-hard { background: #fee2e2; color: #991b1b; }
+.badge-soft { background: #dcfce7; color: #166534; }
+select, input[type="number"] { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.85rem; }
+input[type="number"] { width: 70px; }
+code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8rem; }
+.json-preview { background: #f8f9ff; padding: 16px; border-radius: 6px; border: 1px solid #e0e7ff; margin-top: 20px; }
+.json-preview pre { margin: 0; font-size: 0.8rem; color: #334155; overflow-x: auto; }
+.constraint-section { margin-top: 22px; }
+.constraint-section:first-of-type { margin-top: 0; }
+.constraint-section-header { display: flex; align-items: baseline; gap: 10px; padding: 12px 14px; border-radius: 7px 7px 0 0; border: 1px solid #e2e8f0; border-bottom: none; }
+.constraint-section-header h3 { font-size: 0.98rem; font-weight: 700; }
+.constraint-section-header span { font-size: 0.8rem; color: #64748b; }
+.constraint-section:first-of-type .constraint-section-header { background: #fff1f2; color: #9f1239; }
+.constraint-section:not(:first-of-type) .constraint-section-header { background: #f0fdf4; color: #166534; }
+.constraint-section .table-wrap { margin-top: 0; }
+.constraint-empty { text-align: center; color: #94a3b8; padding: 22px; }
+{% endblock %}
+{% block content %}
+{% set type_labels = {
+  'must_attend': '参加范围',
+  'same_group_same_assignment': '同组同航班',
+  'same_group_same_field': '同组同口岸',
+  'cabin_eligibility': '舱位资格',
+  'cabin_min': '舱位下限',
+  'capacity': '座位上限',
+  'capacity_ratio': '座位比例',
+  'pool_capacity_with_tolerance': '整体座位',
+  'forbidden_for_subset': '禁止安排',
+  'prefer_match': '偏好匹配',
+  'prefer_attr_window': '时间偏好',
+  'linked_assignment': '关联安排',
+  'nearest_port': '最近口岸',
+  'connection_required': '国内联程',
+  'avoid_backtracking': '避免倒飞',
+  'y_only_port_fallback': 'Y舱口岸兜底'
+} %}
+<div class="card">
+  <h2>核对规则（共 {{ constraints|length }} 条）</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:20px">
+    以下是系统整理出的分配规则。您可以启用或停用某条规则、调整其类型（必须 / 尽量）和优先级，也可删除不需要的规则。核对无误后点击"确认"。
+  </p>
+
+  {% macro constraint_rows(kind, labels) %}
+      {% set ns = namespace(count=0) %}
+      {% for c in constraints %}
+        {% if (kind == 'hard' and c.get('kind', 'soft') == 'hard') or (kind == 'soft' and c.get('kind', 'soft') != 'hard') %}
+          {% set ns.count = ns.count + 1 %}
+          {% set idx = loop.index0 %}
+          {% set t = c.get('type', c.get('category', '未分类')) %}
+          <tr class="constraint-row" data-idx="{{ idx }}">
+            <td style="text-align:center;color:#94a3b8">
+              {{ loop.index }}
+              <input type="hidden" name="id_{{ idx }}" value="{{ c.get('id', 'rule-' ~ loop.index) }}">
+              <input type="hidden" name="type_{{ idx }}" value="{{ c.get('type', c.get('category', '未分类')) }}">
+              <input type="hidden" name="description_{{ idx }}" value="{{ c.get('description', '') }}">
+              <input type="hidden" name="source_{{ idx }}" value="{{ c.get('source', '') }}">
+              <input type="hidden" name="deleted_{{ idx }}" id="deleted_{{ idx }}" value="0">
+            </td>
+            <td style="text-align:center">{{ c.get('id', '') }}</td>
+            <td style="text-align:center">
+              <input type="checkbox" name="enabled_{{ idx }}" value="1"
+                     {% if c.get('enabled', True) %}checked{% endif %}>
+            </td>
+            <td>{{ labels.get(t, t) }}</td>
+            <td>{{ c.get('description', '')|e|replace('数据源字段：', '<br>数据源字段：')|safe }}</td>
+            <td>
+              <select name="kind_{{ idx }}">
+                <option value="hard" {% if c.get('kind', 'soft') == 'hard' %}selected{% endif %}>必须满足</option>
+                <option value="soft" {% if c.get('kind', 'soft') == 'soft' %}selected{% endif %}>尽量满足</option>
+              </select>
+            </td>
+            <td>
+              <input type="number" name="weight_{{ idx }}" value="{{ c.get('weight', 10) }}" min="1" max="1000">
+            </td>
+            <td style="text-align:center">
+              <button type="button" class="btn-del" title="删除该规则"
+                      onclick="delConstraint({{ idx }})"
+                      style="background:#fee2e2;color:#991b1b;border:none;border-radius:4px;padding:4px 8px;cursor:pointer">删除</button>
+            </td>
+          </tr>
+        {% endif %}
+      {% endfor %}
+      {% if ns.count == 0 %}
+        <tr><td colspan="8" class="constraint-empty">暂无此类规则</td></tr>
+      {% endif %}
+    {% endmacro %}
+
+    {% macro constraint_section(kind, title, note, labels) %}
+    <section class="constraint-section">
+      <div class="constraint-section-header">
+        <h3>{{ title }}</h3>
+        <span>{{ note }}</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:40px">#</th>
+              <th style="width:80px">编号</th>
+              <th style="width:60px">启用</th>
+              <th style="width:120px">规则类别</th>
+              <th>说明</th>
+              <th style="width:120px">必须 / 尽量</th>
+              <th style="width:80px">优先级</th>
+              <th style="width:60px">操作</th>
+            </tr>
+          </thead>
+          <tbody>{{ constraint_rows(kind, labels) }}</tbody>
+        </table>
+      </div>
+    </section>
+    {% endmacro %}
+
+    <form method="post">
+      {{ constraint_section('hard', '硬规则', '必须满足，否则无法形成有效分配', type_labels) }}
+      {{ constraint_section('soft', '软规则', '在满足硬规则的前提下尽量满足', type_labels) }}
+
+      <input type="hidden" name="constraint_count" value="{{ constraints|length }}">
+
+    <div style="margin-top:20px;display:flex;gap:10px;align-items:center">
+      <button class="btn btn-success" type="submit">确认</button>
+      <a href="/session/{{ sid }}" class="btn" style="background:#e2e8f0;color:#475569">返回</a>
+    </div>
+  </form>
+
+  {% if validation.get('issues') %}
+  <section style="margin-top:20px;padding:12px 14px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;color:#9a3412;font-size:0.85rem">
+    <h3 style="margin:0 0 8px">待确认的规则描述</h3>
+    <ul style="margin:0 0 0 18px;padding:0">
+      {% for issue in validation.get('issues', []) %}<li>{{ issue }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</div>
+<script>
+function delConstraint(idx) {
+  // 标记删除并隐藏行（提交时后端按 deleted_ 标志过滤）
+  document.getElementById('deleted_' + idx).value = '1';
+  const row = document.querySelector('.constraint-row[data-idx="' + idx + '"]');
+  if (row) row.style.display = 'none';
+}
+</script>
+{% endblock %}

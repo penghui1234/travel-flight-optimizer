@@ -1,0 +1,273 @@
+{
+  "Comment": "CYTS 排班: pandas 直接提取 + LLM 约束提取 -> 人工审核 -> CP-SAT 求解",
+  "QueryLanguage": "JSONata",
+  "StartAt": "ExtractResources",
+  "States": {
+    "ExtractResources": {
+      "Type": "Task",
+      "Comment": "用 pandas 直接提取所有资源（人员、航班、联程、航司），100% 完整可靠，~2秒",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "TimeoutSeconds": 60,
+      "Arguments": {
+        "FunctionName": "__MCP_LAMBDA_ARN__",
+        "Payload": {
+          "session_id": "{% $states.input.session_id %}",
+          "extract_all": true
+        }
+      },
+      "Assign": {
+        "sessionId": "{% $states.input.session_id %}",
+        "resourceFailed": "{% $states.result.Payload.isError = true %}"
+      },
+      "Next": "CheckResourceExtraction"
+    },
+    "CheckResourceExtraction": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $resourceFailed = true %}",
+          "Next": "ResourceExtractionFailed"
+        }
+      ],
+      "Default": "ExtractConstraints"
+    },
+    "ResourceExtractionFailed": {
+      "Type": "Fail",
+      "Error": "ResourceExtractionFailed",
+      "Cause": "资源提取失败，具体原因已写入当前任务的 failure.json。"
+    },
+    "ExtractConstraints": {
+      "Type": "Task",
+      "Comment": "通过 Lambda 调用原生 InvokeHarness stream，确保工具循环完成并写入 constraints_llm.json",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "TimeoutSeconds": 900,
+      "Arguments": {
+        "FunctionName": "__MCP_LAMBDA_ARN__",
+        "Payload": {
+          "invoke_harness": true,
+          "harness_arn": "__HARNESS_EXTRACTCONSTRAINTS__",
+          "session_id": "{% $sessionId %}",
+          "allowed_tools": [
+            "@pipeline/cyts-mcp-tools-target___read_excel_preview",
+            "@pipeline/cyts-mcp-tools-target___write_extraction"
+          ],
+          "max_iterations": 8,
+          "prompt": "__EXTRACT_PROMPT_INJECTED_BY_SETUP__"        }
+      },
+      "Assign": {
+        "harnessStatus": "{% $states.result.Payload.status %}",
+        "harnessToolCalls": "{% $states.result.Payload.tool_calls %}"
+      },
+      "Next": "CheckConstraintExtraction"
+    },
+    "CheckConstraintExtraction": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $harnessStatus = 'completed' %}",
+          "Next": "ValidateConstraints"
+        }
+      ],
+      "Default": "ConstraintExtractionFailed"
+    },
+    "ConstraintExtractionFailed": {
+      "Type": "Fail",
+      "Error": "ConstraintExtractionMissing",
+      "Cause": "Harness 未生成 constraints_llm.json，禁止进入空规则审核。"
+    },
+    "ValidateConstraints": {
+      "Type": "Task",
+      "Comment": "使用独立 Validator LLM 复核原始规则与提取结果",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "TimeoutSeconds": 900,
+      "Arguments": {
+        "FunctionName": "__MCP_LAMBDA_ARN__",
+        "Payload": {
+          "invoke_harness": true,
+          "harness_arn": "__HARNESS_VALIDATECONSTRAINTS__",
+          "output_kind": "constraints_validated",
+          "runtime_session_id": "{% \"cyts-\" & $sessionId & \"-constraints-validate\" %}",
+          "session_id": "{% $sessionId %}",
+          "allowed_tools": [
+            "@pipeline/cyts-mcp-tools-target___read_excel_preview",
+            "@pipeline/cyts-mcp-tools-target___read_extraction",
+            "@pipeline/cyts-mcp-tools-target___write_extraction"
+          ],
+          "max_iterations": 8,
+          "prompt": "__VALIDATOR_PROMPT_INJECTED_BY_SETUP__"        }
+      },
+      "Assign": {
+        "validatorStatus": "{% $states.result.Payload.status %}"
+      },
+      "Next": "CheckConstraintValidation"
+    },
+    "CheckConstraintValidation": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $validatorStatus = 'completed' %}",
+          "Next": "WaitForConstraintReview"
+        },
+        {
+          "Condition": "{% $validatorStatus = 'error' %}",
+          "Next": "ConstraintValidationInvocationFailed"
+        }
+      ],
+      "Default": "ConstraintValidationFailed"
+    },
+    "ConstraintValidationFailed": {
+      "Type": "Fail",
+      "Error": "ConstraintValidationMissing",
+      "Cause": "Validator 未生成 constraints_validated.json，禁止进入规则审核。"
+    },
+    "WaitForConstraintReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject.waitForTaskToken",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/review_constraints.json\" %}",
+        "Body": "{% \"{\\\"session_id\\\":\\\"\" & $sessionId & \"\\\",\\\"step\\\":\\\"constraints\\\",\\\"task_token\\\":\\\"\" & $states.context.Task.Token & \"\\\"}\" %}",
+        "ContentType": "application/json"
+      },
+      "Assign": {
+        "constraintsJson": "{% $states.result.constraints_json %}"
+      },
+      "TimeoutSeconds": 86400,
+      "Next": "SaveApprovedConstraints"
+    },
+    "SaveApprovedConstraints": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/constraints.json\" %}",
+        "Body": "{% $constraintsJson %}",
+        "ContentType": "application/json"
+      },
+      "Next": "WaitForResourceReview"
+    },
+    "WaitForResourceReview": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject.waitForTaskToken",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/review_resources.json\" %}",
+        "Body": "{% \"{\\\"session_id\\\":\\\"\" & $sessionId & \"\\\",\\\"step\\\":\\\"resources\\\",\\\"task_token\\\":\\\"\" & $states.context.Task.Token & \"\\\"}\" %}",
+        "ContentType": "application/json"
+      },
+      "Assign": {
+        "resourcesJson": "{% $states.result.resources_json %}"
+      },
+      "TimeoutSeconds": 86400,
+      "Next": "SaveApprovedResources"
+    },
+    "SaveApprovedResources": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/resources.json\" %}",
+        "Body": "{% $resourcesJson %}",
+        "ContentType": "application/json"
+      },
+      "Next": "Solve"
+    },
+    "Solve": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "__SOLVER_LAMBDA_ARN__",
+        "Payload": {
+          "session_id": "{% $sessionId %}"
+        }
+      },
+      "Assign": {
+        "solveStatus": "{% $states.result.Payload.status %}",
+        "numAssigned": "{% $states.result.Payload.num_assigned ? $states.result.Payload.num_assigned : 0 %}",
+        "convenienceScore": "{% $states.result.Payload.convenience_score ? $states.result.Payload.convenience_score : 0 %}",
+        "costScore": "{% $states.result.Payload.cost_score ? $states.result.Payload.cost_score : 0 %}",
+        "solveMessage": "{% $states.result.Payload.message ? $states.result.Payload.message : '' %}",
+        "solveReasons": "{% $states.result.Payload.reasons_text ? $states.result.Payload.reasons_text : '' %}"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Next": "CheckSolveResult"
+    },
+    "CheckSolveResult": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $solveStatus = 'INFEASIBLE' %}",
+          "Next": "SaveInfeasibleStatus"
+        }
+      ],
+      "Default": "SaveSolveStatus"
+    },
+    "SaveSolveStatus": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
+        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $costScore & \"}\" %}",
+        "ContentType": "application/json"
+      },
+      "Next": "WaitForReviewDecision"
+    },
+    "SaveInfeasibleStatus": {
+      "Type": "Task",
+      "Comment": "INFEASIBLE 不再直接 Fail，而是写状态后回到决策等待，让用户重新调整",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
+        "Body": "{% \"{\\\"status\\\":\\\"INFEASIBLE\\\",\\\"num_assigned\\\":0,\\\"convenience_score\\\":0,\\\"cost_score\\\":0,\\\"message\\\":\\\"\" & $solveMessage & \"\\\",\\\"infeasible_reasons\\\":\\\"\" & $solveReasons & \"\\\"}\" %}",
+        "ContentType": "application/json"
+      },
+      "Next": "WaitForReviewDecision"
+    },
+    "WaitForReviewDecision": {
+      "Type": "Task",
+      "Comment": "结果出来后挂起：用户在结果页选择「重新调整」(回到审核约束) 或「结束流程」",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject.waitForTaskToken",
+      "Arguments": {
+        "Bucket": "__BUCKET__",
+        "Key": "{% \"sessions/\" & $sessionId & \"/review_decision.json\" %}",
+        "Body": "{% \"{\\\"session_id\\\":\\\"\" & $sessionId & \"\\\",\\\"step\\\":\\\"decision\\\",\\\"task_token\\\":\\\"\" & $states.context.Task.Token & \"\\\"}\" %}",
+        "ContentType": "application/json"
+      },
+      "Assign": {
+        "reviewAction": "{% $states.result.action %}"
+      },
+      "TimeoutSeconds": 86400,
+      "Next": "CheckReviewDecision"
+    },
+    "CheckReviewDecision": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $reviewAction = 'loop' %}",
+          "Next": "WaitForConstraintReview"
+        }
+      ],
+      "Default": "Done"
+    },
+    "Done": {
+      "Type": "Succeed"
+    },
+    "ConstraintValidationInvocationFailed": {
+      "Type": "Fail",
+      "Error": "ConstraintValidationInvocationFailed",
+      "Cause": "Validator Harness 调用失败；请检查对应 transcript 和 CloudWatch 日志。"
+    }
+  }
+}

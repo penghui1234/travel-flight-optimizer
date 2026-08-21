@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.result-stats { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+.stat { background: #f8f9ff; border-radius: 8px; padding: 14px 22px; text-align: center; }
+.stat .num { font-size: 1.8rem; font-weight: 700; color: #6366f1; }
+.stat .lbl { font-size: 0.8rem; color: #64748b; }
+.stat.good .num { color: #16a34a; }
+{% endblock %}
+{% block content %}
+{% set infeasible = result.status == 'INFEASIBLE' %}
+<div class="card">
+  {% if infeasible %}
+  <h2 style="color:#dc2626">未能完成分配</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">
+    任务编号 <code>{{ sid }}</code> · 当前规则与资源下无法完成航班分配，请调整后重试
+  </p>
+  {% else %}
+  <h2>航班分配已完成</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">任务编号 <code>{{ sid }}</code></p>
+  {% endif %}
+</div>
+
+{% if not infeasible %}
+<div class="card">
+  <div class="result-stats">
+    <div class="stat good">
+      <div class="num">{{ result.num_assigned }}</div>
+      <div class="lbl">已安排人数</div>
+    </div>
+    <div class="stat">
+      <div class="num">{{ result.convenience_score }}</div>
+      <div class="lbl">出行便利度（越低越好）</div>
+    </div>
+    <div class="stat">
+      <div class="num">¥{{ result.cost_score }}</div>
+      <div class="lbl">总费用</div>
+    </div>
+  </div>
+
+  <div style="display:flex;gap:12px;flex-wrap:wrap">
+    <a href="/session/{{ sid }}/download/solution.csv" class="btn btn-success">
+      下载分配明细
+    </a>
+    <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">
+      下载座位统计
+    </a>
+  </div>
+</div>
+{% endif %}
+
+{% if infeasible %}
+<div class="card">
+  <h3 style="font-size:0.95rem;margin-bottom:8px">不可行原因</h3>
+  <p style="font-size:0.85rem;color:#64748b">{{ result.message }}</p>
+  {% if result.infeasible_reasons %}
+  <pre style="white-space:pre-wrap;font-size:0.82rem;background:#f8fafc;padding:12px;border-radius:6px;margin-top:10px">{{ result.infeasible_reasons }}</pre>
+  {% endif %}
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">
+    <a href="/session/{{ sid }}/download/solution.csv" class="btn btn-primary">下载未分配结果</a>
+    <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">下载座位统计</a>
+  </div>
+</div>
+{% endif %}
+
+{% if can_decide %}
+<div class="card" style="border-left:4px solid #0f2747">
+  <h3 style="font-size:0.95rem;margin-bottom:6px">对结果满意吗？</h3>
+  <p style="font-size:0.85rem;color:#64748b;margin-bottom:16px">
+    不满意可返回核对规则、调整规则与资源后重新分配；满意则完成任务。
+  </p>
+  <div style="display:flex;gap:12px;flex-wrap:wrap">
+    <form method="post" action="/session/{{ sid }}/decide" style="margin:0">
+      <input type="hidden" name="action" value="loop">
+      <button type="submit" class="btn btn-primary">重新调整</button>
+    </form>
+    <form method="post" action="/session/{{ sid }}/decide" style="margin:0"
+          onsubmit="return confirm('确认完成任务？完成后将不能再调整。')">
+      <input type="hidden" name="action" value="finish">
+      <button type="submit" class="btn btn-success">完成任务</button>
+    </form>
+    <a href="/" class="btn" style="background:#e2e8f0;color:#475569">返回首页</a>
+  </div>
+</div>
+{% else %}
+<div class="card">
+  <p style="font-size:0.85rem;color:#64748b">任务已完成。</p>
+  <a href="/" class="btn" style="background:#e2e8f0;color:#475569">返回首页</a>
+</div>
+{% endif %}
+{% endblock %}

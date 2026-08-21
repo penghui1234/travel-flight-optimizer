@@ -1,0 +1,1117 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+
+"""
+CYTS 排班系统 Web 界面
+Step Functions 编排后端，Flask 负责：
+1. 上传 xlsx 文件 → 启动 Step Functions 执行
+2. 展示提取进度
+3. human-in-the-loop 约束/资源审核界面
+4. 查看和下载求解结果
+"""
+import json
+import uuid
+import time
+import urllib.request
+from datetime import datetime, timezone
+from functools import wraps
+import boto3
+from botocore.exceptions import ClientError
+from flask import Flask, render_template, request, redirect, url_for, flash, send_file, jsonify, g
+try:
+    import jwt
+except ImportError:  # 本地未安装部署时依赖时，保留可编译性；生产包会固定安装 PyJWT。
+    jwt = None
+import sys, os
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from pipeline.resource_schema import ResourceValidationError, normalize_resources_document
+import io
+import re
+
+# 加载部署配置：优先用环境变量（Lambda 场景），否则回退到 deploy/config.json（本地开发）
+CONFIG = {}
+REGION = os.environ.get("AWS_REGION") or os.environ.get("REGION")
+BUCKET = os.environ.get("BUCKET")
+SM_ARN = os.environ.get("STATE_MACHINE_ARN")
+config_path = os.path.join(os.path.dirname(__file__), "..", "deploy", "config.json")
+if not (REGION and BUCKET and SM_ARN):
+    with open(config_path) as f:
+        CONFIG = json.load(f)
+    REGION = REGION or CONFIG["region"]
+    BUCKET = BUCKET or CONFIG["bucket"]
+    SM_ARN = SM_ARN or CONFIG["state_machine_arn"]
+else:
+    try:
+        with open(config_path) as f:
+            CONFIG = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        CONFIG = {}
+
+USERS_TABLE = os.environ.get("USERS_TABLE") or CONFIG.get("users_table") or "cyts-users"
+COGNITO_USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID") or CONFIG.get("cognito_user_pool_id")
+COGNITO_CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID") or CONFIG.get("cognito_client_id")
+COGNITO_REGION = os.environ.get("COGNITO_REGION") or CONFIG.get("region") or REGION
+DEFAULT_ADMIN_EMAIL = (
+    os.environ.get("DEFAULT_ADMIN_EMAIL")
+    or CONFIG.get("default_admin_email")
+    or ""
+).strip().lower()
+if not DEFAULT_ADMIN_EMAIL:
+    raise RuntimeError("未配置默认管理员邮箱，请设置 DEFAULT_ADMIN_EMAIL")
+COGNITO_ISSUER = (
+    f"https://cognito-idp.{COGNITO_REGION}.amazonaws.com/{COGNITO_USER_POOL_ID}"
+    if COGNITO_USER_POOL_ID else None
+)
+
+s3 = boto3.client("s3", region_name=REGION)
+sfn = boto3.client("stepfunctions", region_name=REGION)
+dynamodb = boto3.resource("dynamodb", region_name=REGION)
+user_table = dynamodb.Table(USERS_TABLE)
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(32)
+_JWKS_CACHE = None
+_JWKS_CACHE_EXPIRES = 0
+
+
+# ─── Helpers ──────────────────────────────────────────────────────────────────
+
+def _load_s3_json(key):
+    """Load and JSON-parse an S3 object. Returns None if not found."""
+    try:
+        body = s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+        data = json.loads(body)
+        if isinstance(data, str):
+            data = json.loads(data)
+        return data
+    except ClientError:
+        return None
+
+
+def _put_s3_json(key, data):
+    s3.put_object(Bucket=BUCKET, Key=key,
+                  Body=json.dumps(data, ensure_ascii=False, indent=2),
+                  ContentType="application/json")
+
+
+def _get_execution_status(execution_arn):
+    try:
+        r = sfn.describe_execution(executionArn=execution_arn)
+        return r["status"]
+    except Exception:
+        return "UNKNOWN"
+
+
+def _auth_error(message="请先登录", status=401, code="unauthorized"):
+    return jsonify({"error": message, "code": code}), status
+
+
+def _load_cognito_jwks():
+    global _JWKS_CACHE, _JWKS_CACHE_EXPIRES
+    if _JWKS_CACHE and time.time() < _JWKS_CACHE_EXPIRES:
+        return _JWKS_CACHE
+    if not COGNITO_ISSUER:
+        raise RuntimeError("未配置 Cognito User Pool")
+    with urllib.request.urlopen(
+        f"{COGNITO_ISSUER}/.well-known/jwks.json", timeout=5
+    ) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    _JWKS_CACHE = data.get("keys", [])
+    _JWKS_CACHE_EXPIRES = time.time() + 3600
+    return _JWKS_CACHE
+
+
+def _decode_bearer_token():
+    if jwt is None:
+        raise RuntimeError("生产 Web Lambda 未安装 JWT 验证依赖")
+    if not COGNITO_USER_POOL_ID or not COGNITO_CLIENT_ID or not COGNITO_ISSUER:
+        raise RuntimeError("未配置 Cognito User Pool、Client 或 Issuer")
+    authorization = request.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer "):
+        raise ValueError("缺少 Bearer token")
+    token = authorization[7:].strip()
+    if not token:
+        raise ValueError("Bearer token 为空")
+    header = jwt.get_unverified_header(token)
+    key = next((item for item in _load_cognito_jwks() if item.get("kid") == header.get("kid")), None)
+    if not key:
+        raise ValueError("无法找到 JWT 签名密钥")
+    public_key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key))
+    claims = jwt.decode(
+        token,
+        public_key,
+        algorithms=["RS256"],
+        issuer=COGNITO_ISSUER,
+        options={"verify_aud": False},
+    )
+    token_use = claims.get("token_use")
+    if token_use == "id":
+        if claims.get("aud") != COGNITO_CLIENT_ID:
+            raise ValueError("JWT audience 无效")
+    elif token_use == "access":
+        if claims.get("client_id") != COGNITO_CLIENT_ID:
+            raise ValueError("JWT client_id 无效")
+    else:
+        raise ValueError("JWT token_use 无效")
+    if not claims.get("sub"):
+        raise ValueError("JWT 缺少用户标识")
+    return claims
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _load_user_record(sub):
+    response = user_table.get_item(Key={"sub": sub}, ConsistentRead=True)
+    return response.get("Item")
+
+
+def _ensure_user_record(claims):
+    sub = claims["sub"]
+    email = str(claims.get("email") or "").strip().lower()
+    email_verified = claims.get("email_verified") is True or str(
+        claims.get("email_verified", "")
+    ).lower() == "true"
+    record = _load_user_record(sub)
+    if record is None:
+        is_default_admin = email == DEFAULT_ADMIN_EMAIL and email_verified
+        record = {
+            "sub": sub,
+            "email": email,
+            "status": "active" if is_default_admin else "pending",
+            "role": "admin" if is_default_admin else "user",
+            "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+        }
+        try:
+            user_table.put_item(
+                Item=record,
+                ConditionExpression="attribute_not_exists(#sub)",
+                ExpressionAttributeNames={"#sub": "sub"},
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+            record = _load_user_record(sub)
+    elif email == DEFAULT_ADMIN_EMAIL and email_verified and (
+        record.get("status") != "active" or record.get("role") != "admin"
+    ):
+        user_table.update_item(
+            Key={"sub": sub},
+            UpdateExpression="SET #status = :active, #role = :admin, updated_at = :now",
+            ExpressionAttributeNames={"#status": "status", "#role": "role"},
+            ExpressionAttributeValues={":active": "active", ":admin": "admin", ":now": _now_iso()},
+        )
+        record = _load_user_record(sub)
+    if not record:
+        raise RuntimeError("无法建立用户审批记录")
+    return record
+
+
+def _is_admin(user):
+    return bool(user and user.get("role") == "admin" and user.get("status") == "active")
+
+
+def _session_is_allowed(meta, user):
+    return bool(meta and user and (
+        _is_admin(user) or meta.get("owner_sub") == user.get("sub")
+    ))
+
+
+def _list_user_records():
+    records = []
+    kwargs = {}
+    while True:
+        response = user_table.scan(**kwargs)
+        records.extend(response.get("Items", []))
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        kwargs["ExclusiveStartKey"] = last_key
+    return sorted(records, key=lambda item: (item.get("status", ""), item.get("email", "")))
+
+
+def _require_session_access(sid):
+    if not _SESSION_ID_RE.fullmatch(sid):
+        return None
+    meta = _load_s3_json(f"sessions/{sid}/meta.json")
+    return meta if _session_is_allowed(meta, g.get("current_user")) else None
+
+
+def _authenticate_request():
+    if request.method == "OPTIONS" or request.path.startswith("/static/"):
+        return None
+    try:
+        claims = _decode_bearer_token()
+        user = _ensure_user_record(claims)
+    except Exception as exc:
+        # Do not expose token/JWKS internals to the browser.
+        print(f"[AUTH] request rejected: {type(exc).__name__}: {exc}")
+        return _auth_error("登录状态无效，请重新登录", 401, "unauthorized")
+    g.current_user = {**user, "claims": claims}
+
+    # /api/auth/me is intentionally available to pending users so the UI can
+    # explain why access is blocked instead of treating approval as a login error.
+    if request.path != "/api/auth/me" and user.get("status") != "active":
+        return _auth_error("账号正在等待管理员激活", 403, "account_pending")
+    if request.path.startswith("/api/admin/") and not _is_admin(user):
+        return _auth_error("仅管理员可以执行此操作", 403, "admin_required")
+
+    session_match = re.match(r"^/(?:api/)?(?:session|status)/([^/]+)", request.path)
+    if session_match and not _require_session_access(session_match.group(1)):
+        if request.path.startswith("/api/"):
+            return _auth_error("任务不存在或无权访问", 404, "not_found")
+        return redirect(url_for("index"))
+    return None
+
+
+@app.before_request
+def _before_request_auth():
+    return _authenticate_request()
+
+    try:
+        r = sfn.describe_execution(executionArn=execution_arn)
+        return r["status"]
+    except Exception:
+        return "UNKNOWN"
+
+
+def _get_failure_info(sid, meta):
+    failure = _load_s3_json(f"sessions/{sid}/failure.json")
+    if isinstance(failure, dict) and failure.get("message"):
+        return failure
+    try:
+        execution = sfn.describe_execution(
+            executionArn=meta.get("execution_arn", "")
+        )
+        if execution.get("status") == "FAILED":
+            error = execution.get("error") or "未知错误"
+            cause = execution.get("cause") or "未提供失败原因"
+            return {"step": "工作流", "message": f"{error}: {cause}"}
+    except Exception:
+        pass
+    return None
+
+
+def _derive_step(sid, meta):
+    """根据 S3 文件 + Step Functions 状态推断 session 的真实步骤。
+
+    meta.json 的 step 字段不可靠（Step Functions 直接写 solution.csv，
+    不回写 meta），所以以实际产物文件 + 执行状态为准。首页和 session 详情页共用。
+    """
+    if _get_execution_status(meta.get("execution_arn", "")) == "FAILED":
+        return "failed"
+    step = meta.get("step", "extracting")
+    # 用户已点「结束流程」→ 终态（即使 solve_result 仍在）
+    if step == "finished":
+        return "finished"
+    # 审核文件优先于 solve_result：循环回到审核时，新 review 文件出现即代表回到审核步
+    if _load_s3_json(f"sessions/{sid}/review_resources.json"):
+        return "review_resources"
+    if _load_s3_json(f"sessions/{sid}/review_constraints.json"):
+        return "review_constraints"
+    if _load_s3_json(f"sessions/{sid}/solve_result.json"):
+        return "done"
+    return step
+
+
+def _list_sessions(user=None):
+    """列出当前用户可见的 session；管理员可查看全部任务。"""
+    sessions = []
+    resp = s3.list_objects_v2(Bucket=BUCKET, Prefix="sessions/", Delimiter="/")
+    for prefix_obj in resp.get("CommonPrefixes", []):
+        sid = prefix_obj["Prefix"].rstrip("/").split("/")[-1]
+        meta = _load_s3_json(f"sessions/{sid}/meta.json")
+        if meta and (user is None or _session_is_allowed(meta, user)):
+            meta["step"] = _derive_step(sid, meta)
+            sessions.append(meta)
+    sessions.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return sessions
+
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _delete_session_objects(sid):
+    """Delete every object under one validated session prefix."""
+    if not _SESSION_ID_RE.fullmatch(sid):
+        raise ValueError("无效的任务编号")
+
+    prefix = f"sessions/{sid}/"
+    paginator = s3.get_paginator("list_objects_v2")
+    deleted = 0
+    for page in paginator.paginate(Bucket=BUCKET, Prefix=prefix):
+        objects = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+        for start in range(0, len(objects), 1000):
+            batch = objects[start:start + 1000]
+            if not batch:
+                continue
+            result = s3.delete_objects(
+                Bucket=BUCKET,
+                Delete={"Objects": batch, "Quiet": True},
+            )
+            errors = result.get("Errors", [])
+            if errors:
+                raise RuntimeError(f"S3 删除失败：{errors[0].get('Key', '')}")
+            deleted += len(batch)
+    return deleted
+
+
+# ─── Routes ───────────────────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    sessions = _list_sessions(g.current_user)
+    return render_template("index.html", sessions=sessions)
+
+
+@app.route("/upload", methods=["POST"])
+def upload():
+    rules_file = request.files.get("rules")
+    hb_file = request.files.get("hb")
+    if not rules_file or not hb_file:
+        flash("请同时上传规则表和航班表", "error")
+        return redirect(url_for("index"))
+
+    sid = uuid.uuid4().hex[:12]
+
+    # 上传 xlsx 到 S3
+    s3.upload_fileobj(rules_file, BUCKET, f"sessions/{sid}/rules.xlsx")
+    s3.upload_fileobj(hb_file, BUCKET, f"sessions/{sid}/hb.xlsx")
+
+    # 启动 Step Functions
+    exec_resp = sfn.start_execution(
+        stateMachineArn=SM_ARN,
+        name=f"cyts-{sid}",
+        input=json.dumps({"session_id": sid}),
+    )
+    execution_arn = exec_resp["executionArn"]
+
+    # 保存 meta
+    _put_s3_json(f"sessions/{sid}/meta.json", {
+        "session_id": sid,
+        "owner_sub": g.current_user["sub"],
+        "owner_email": g.current_user.get("email", ""),
+        "execution_arn": execution_arn,
+        "step": "extracting",
+        "created_at": exec_resp["startDate"].isoformat(),
+    })
+
+    flash("任务已创建，正在准备数据（约 30 秒）…", "info")
+    return redirect(url_for("session_status", sid=sid))
+
+
+@app.route("/session/<sid>")
+def session_status(sid):
+    meta = _load_s3_json(f"sessions/{sid}/meta.json")
+    if not meta:
+        flash("任务不存在", "error")
+        return redirect(url_for("index"))
+
+    exec_status = _get_execution_status(meta.get("execution_arn", ""))
+    step = _derive_step(sid, meta)
+    failure = _get_failure_info(sid, meta)
+
+    return render_template("session.html",
+                           meta=meta,
+                           exec_status=exec_status,
+                           step=step,
+                           sid=sid,
+                           failure=failure)
+
+
+@app.route("/session/<sid>/delete", methods=["POST"])
+def delete_session(sid):
+    """Stop a running execution and delete only this session's S3 objects."""
+    if not _SESSION_ID_RE.fullmatch(sid):
+        flash("任务编号无效", "error")
+        return redirect(url_for("index"))
+
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    execution_arn = meta.get("execution_arn")
+    if execution_arn and _get_execution_status(execution_arn) == "RUNNING":
+        try:
+            sfn.stop_execution(
+                executionArn=execution_arn,
+                cause="用户删除历史任务",
+            )
+        except ClientError as exc:
+            flash(f"停止任务失败，未删除数据：{exc.response.get('Error', {}).get('Code', 'AWS错误')}", "error")
+            return redirect(url_for("index"))
+
+    try:
+        deleted = _delete_session_objects(sid)
+    except (ClientError, ValueError, RuntimeError) as exc:
+        flash(f"删除任务失败：{exc}", "error")
+        return redirect(url_for("index"))
+
+    flash(f"任务 {sid} 已删除，共清理 {deleted} 个文件", "success")
+    return redirect(url_for("index"))
+
+
+@app.route("/session/<sid>/review/constraints", methods=["GET", "POST"])
+def review_constraints(sid):
+    """人工审核约束：展示 LLM 提取结果，允许表格编辑后提交。"""
+    review = _load_s3_json(f"sessions/{sid}/review_constraints.json")
+    if not review:
+        flash("规则数据尚未就绪，请稍后刷新", "error")
+        return redirect(url_for("session_status", sid=sid))
+
+    # 循环重审时优先展示已审核结果；首轮优先使用独立 Validator 的结果。
+    approved = _load_s3_json(f"sessions/{sid}/constraints.json")
+    validated = _load_s3_json(f"sessions/{sid}/constraints_validated.json")
+    llm_constraints = approved or validated or _load_s3_json(f"sessions/{sid}/constraints_llm.json") or {}
+    if approved and not llm_constraints.get("validation") and isinstance(validated, dict):
+        llm_constraints = dict(llm_constraints)
+        llm_constraints["validation"] = validated.get("validation", {})
+
+    # 处理不同的约束数据格式
+    constraints = llm_constraints.get("constraints", [])
+
+    # 如果 constraints 为空，尝试从嵌套格式中提取
+    if not constraints:
+        extracted = []
+
+        # 提取核心约束
+        core = llm_constraints.get("核心约束", {})
+        for name, details in core.items():
+            extracted.append({
+                "category": name,
+                "description": details.get("规则描述", ""),
+                "kind": "hard",
+                "weight": 100
+            })
+
+        # 提取特殊规则
+        special = llm_constraints.get("特殊规则", [])
+        for rule in special:
+            if isinstance(rule, dict):
+                priority = rule.get("优先级", "中")
+                kind = "hard" if priority == "高" else "soft"
+                weight = 100 if priority == "高" else 50
+                extracted.append({
+                    "category": "特殊规则",
+                    "description": rule.get("规则", ""),
+                    "kind": kind,
+                    "weight": weight
+                })
+
+        constraints = extracted
+
+    if request.method == "POST":
+        # 从表格提交的数据重建约束 JSON（支持删除 + 启用/禁用 + 软约束权重）
+        count = int(request.form.get("constraint_count", 0))
+        edited_constraints = []
+
+        for i in range(count):
+            # 跳过被删除的约束
+            if request.form.get(f"deleted_{i}", "0") == "1":
+                continue
+            c = {
+                "id": request.form.get(f"id_{i}", ""),
+                "type": request.form.get(f"type_{i}", ""),
+                "description": request.form.get(f"description_{i}", ""),
+                "kind": request.form.get(f"kind_{i}", "hard"),
+                "weight": int(request.form.get(f"weight_{i}", 1)),
+                "source": request.form.get(f"source_{i}", ""),
+                # 页面只编辑展示字段，保留 Validator 生成的类型参数。
+                "params": constraints[i].get("params", {}) if i < len(constraints) else {},
+                # 复选框未勾选时表单不提交该字段 → enabled=False
+                "enabled": request.form.get(f"enabled_{i}", "") == "1",
+            }
+            edited_constraints.append(c)
+
+        parsed = {
+            "version": llm_constraints.get("version", 1),
+            "constraints": edited_constraints,
+            "validation": llm_constraints.get("validation", {}),
+        }
+
+        # 检查是否是测试 token
+        task_token = review["task_token"]
+        if task_token.startswith("fake-"):
+            # 测试模式：保存数据到 S3
+            flash("规则已保存", "success")
+            _put_s3_json(f"sessions/{sid}/constraints.json", parsed)
+
+            # 删除 review_constraints.json，避免重复显示审核页面
+            try:
+                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_constraints.json")
+            except:
+                pass
+        else:
+            # 真实 token，提交到 Step Functions
+            sfn.send_task_success(
+                taskToken=task_token,
+                output=json.dumps({"constraints_json": parsed}, ensure_ascii=False),
+            )
+            flash("规则已确认，请继续核对资源…", "info")
+
+            # 删除 review_constraints.json，避免重复显示审核页面
+            try:
+                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_constraints.json")
+            except:
+                pass
+
+        # 更新 meta
+        meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+        meta["step"] = "reviewing_resources"
+        _put_s3_json(f"sessions/{sid}/meta.json", meta)
+
+        return redirect(url_for("session_status", sid=sid))
+
+    constraints_json = json.dumps(llm_constraints, ensure_ascii=False, indent=2) if llm_constraints else "{}"
+    return render_template("review_constraints.html",
+                           sid=sid,
+                           constraints=constraints,
+                           constraints_json=constraints_json,
+                           validation=llm_constraints.get("validation", {}))
+
+
+@app.route("/session/<sid>/review/resources", methods=["GET", "POST"])
+def review_resources(sid):
+    """人工审核资源：展示 LLM 提取结果，允许编辑后提交。"""
+    review = _load_s3_json(f"sessions/{sid}/review_resources.json")
+    if not review:
+        flash("资源数据尚未就绪，请稍后刷新", "error")
+        return redirect(url_for("session_status", sid=sid))
+
+    # 合并 4 个资源提取结果（State Machine 分别保存）
+    def _safe(d, key):
+        # 处理 people_llm.json 是数组的情况
+        if isinstance(d, list):
+            return d if key == "persons" else []
+        return (d or {}).get(key, [])
+
+    # 循环重审时优先展示上一轮已审核的 resources.json（保留用户编辑）
+    approved_res = _load_s3_json(f"sessions/{sid}/resources.json")
+    if approved_res and approved_res.get("resources"):
+        llm_resources = approved_res
+    else:
+        people  = _load_s3_json(f"sessions/{sid}/people_llm.json")
+        flights = _load_s3_json(f"sessions/{sid}/flights_llm.json")
+        conns   = _load_s3_json(f"sessions/{sid}/connections_llm.json")
+        lcc     = _load_s3_json(f"sessions/{sid}/lcc_llm.json")
+        llm_resources = {
+            "version": 1,
+            "resources": {
+                "person":      _safe(people,  "persons"),
+                "flight":      _safe(flights, "flights"),
+                "flight_pair": _safe(flights, "flight_pairs"),
+                "connection":  _safe(conns,   "connections"),
+                "airline":     _safe(lcc,     "airlines"),
+            }
+        }
+
+    if request.method == "POST":
+        resources_json = request.form.get("resources_json", "")
+        try:
+            parsed = json.loads(resources_json)
+        except json.JSONDecodeError as e:
+            flash(f"数据格式有误：{e}", "error")
+            return render_template("review_resources.html",
+                                   sid=sid, llm_resources=llm_resources,
+                                   resources_json=resources_json)
+
+        try:
+            parsed = normalize_resources_document(parsed)
+        except ResourceValidationError as e:
+            flash(f"资源校验失败：{e}", "error")
+            return render_template("review_resources.html",
+                                   sid=sid, llm_resources=llm_resources,
+                                   resources_json=resources_json)
+
+        # 检查是否是测试 token
+        task_token = review["task_token"]
+        if task_token.startswith("fake-"):
+            # 测试模式：保存数据到 S3
+            flash("资源已保存", "success")
+            _put_s3_json(f"sessions/{sid}/resources.json", parsed)
+
+            # 删除 review_resources.json，避免重复显示审核页面
+            try:
+                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_resources.json")
+            except:
+                pass
+
+            # 创建假的求解结果
+            _put_s3_json(f"sessions/{sid}/solve_result.json", {
+                "status": "TEST_MODE",
+                "message": "测试模式：未实际运行求解器",
+                "num_assigned": 0,
+                "convenience_score": 0,
+                "cost_score": 0
+            })
+
+            meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+            meta["step"] = "done"
+            _put_s3_json(f"sessions/{sid}/meta.json", meta)
+        else:
+            # 真实 token，提交到 Step Functions
+            sfn.send_task_success(
+                taskToken=task_token,
+                output=json.dumps({"resources_json": parsed}, ensure_ascii=False),
+            )
+            flash("资源已确认，正在分配航班（最长 2 分钟）…", "info")
+
+            # 删除 review_resources.json，避免重复显示审核页面
+            try:
+                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_resources.json")
+            except:
+                pass
+
+            meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+            meta["step"] = "solving"
+            _put_s3_json(f"sessions/{sid}/meta.json", meta)
+
+        return redirect(url_for("session_status", sid=sid))
+
+    resources_json = json.dumps(llm_resources, ensure_ascii=False, indent=2) if llm_resources else "{}"
+    return render_template("review_resources.html",
+                           sid=sid,
+                           llm_resources=llm_resources,
+                           resources_json=resources_json)
+
+
+@app.route("/session/<sid>/result")
+def result(sid):
+    solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
+    if not solve_result:
+        flash("航班分配尚未完成", "error")
+        return redirect(url_for("session_status", sid=sid))
+    # 是否还在等待用户决策（review_decision.json 存在 = 可「重新调整/结束流程」）
+    can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
+    return render_template("result.html", sid=sid, result=solve_result,
+                           can_decide=can_decide)
+
+
+@app.route("/session/<sid>/decide", methods=["POST"])
+def decide(sid):
+    """结果页决策：loop=重新调整(回到审核约束) / finish=结束流程。"""
+    action = request.form.get("action", "")
+    decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
+    if not decision:
+        flash("当前任务无法执行该操作", "error")
+        return redirect(url_for("session_status", sid=sid))
+
+    task_token = decision["task_token"]
+    if not task_token.startswith("fake-"):
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"action": action}, ensure_ascii=False),
+        )
+
+    # 决策态结束，删除其等待文件
+    for key in ["review_decision.json"]:
+        try:
+            s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/{key}")
+        except ClientError:
+            pass
+
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    if action == "loop":
+        # 回到步骤3：清掉旧求解结果，使 _derive_step 回到审核约束
+        for key in ["solve_result.json", "solution.csv", "stats.csv"]:
+            try:
+                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/{key}")
+            except ClientError:
+                pass
+        meta["step"] = "reviewing_constraints"
+        flash("已返回核对环节，可调整规则与资源后重新分配", "info")
+    else:
+        meta["step"] = "finished"
+        flash("任务已完成", "success")
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+
+    return redirect(url_for("session_status", sid=sid))
+
+
+@app.route("/session/<sid>/download/<filename>")
+def download(sid, filename):
+    """下载 solution.csv 或 stats.csv"""
+    allowed = {"solution.csv", "stats.csv"}
+    if filename not in allowed:
+        flash("文件不存在", "error")
+        return redirect(url_for("result", sid=sid))
+    try:
+        obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/{filename}")
+        content = obj["Body"].read()
+        return send_file(io.BytesIO(content), download_name=filename,
+                         as_attachment=True, mimetype="text/csv")
+    except ClientError:
+        flash("文件尚未生成", "error")
+        return redirect(url_for("result", sid=sid))
+
+
+@app.route("/api/status/<sid>")
+def api_status(sid):
+    """AJAX 轮询接口，返回当前步骤状态"""
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    exec_status = _get_execution_status(meta.get("execution_arn", ""))
+
+    review_constraints = _load_s3_json(f"sessions/{sid}/review_constraints.json")
+    review_resources = _load_s3_json(f"sessions/{sid}/review_resources.json")
+    solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
+
+    step = "extracting"
+    if solve_result:
+        step = "done"
+    elif review_resources:
+        step = "review_resources"
+    elif review_constraints:
+        step = "review_constraints"
+
+    return {"step": step, "exec_status": exec_status}
+
+
+# ─── API Gateway JSON API ──────────────────────────────────────────────────────
+
+
+def _api_constraints(sid):
+    review = _load_s3_json(f"sessions/{sid}/review_constraints.json")
+    if not review:
+        return None, None
+    approved = _load_s3_json(f"sessions/{sid}/constraints.json")
+    validated = _load_s3_json(f"sessions/{sid}/constraints_validated.json")
+    data = approved or validated or _load_s3_json(f"sessions/{sid}/constraints_llm.json") or {}
+    if approved and not data.get("validation") and isinstance(validated, dict):
+        data = dict(data)
+        data["validation"] = validated.get("validation", {})
+    constraints = data.get("constraints", [])
+    if not constraints:
+        extracted = []
+        for name, details in data.get("核心约束", {}).items():
+            extracted.append({
+                "category": name,
+                "description": details.get("规则描述", ""),
+                "kind": "hard",
+                "weight": 100,
+            })
+        for rule in data.get("特殊规则", []):
+            if isinstance(rule, dict):
+                priority = rule.get("优先级", "中")
+                extracted.append({
+                    "category": "特殊规则",
+                    "description": rule.get("规则", ""),
+                    "kind": "hard" if priority == "高" else "soft",
+                    "weight": 100 if priority == "高" else 50,
+                })
+        constraints = extracted
+    return review, {
+        "version": data.get("version", 1),
+        "constraints": constraints,
+        "validation": data.get("validation", {}),
+    }
+
+
+def _api_resources(sid):
+    review = _load_s3_json(f"sessions/{sid}/review_resources.json")
+    if not review:
+        return None, None
+    approved = _load_s3_json(f"sessions/{sid}/resources.json")
+    if approved and approved.get("resources"):
+        return review, approved
+
+    def safe(data, key):
+        if isinstance(data, list):
+            return data if key == "persons" else []
+        return (data or {}).get(key, [])
+
+    people = _load_s3_json(f"sessions/{sid}/people_llm.json")
+    flights = _load_s3_json(f"sessions/{sid}/flights_llm.json")
+    conns = _load_s3_json(f"sessions/{sid}/connections_llm.json")
+    lcc = _load_s3_json(f"sessions/{sid}/lcc_llm.json")
+    return review, {
+        "version": 1,
+        "resources": {
+            "person": safe(people, "persons"),
+            "flight": safe(flights, "flights"),
+            "flight_pair": safe(flights, "flight_pairs"),
+            "connection": safe(conns, "connections"),
+            "airline": safe(lcc, "airlines"),
+        },
+    }
+
+
+def _api_delete(key):
+    try:
+        s3.delete_object(Bucket=BUCKET, Key=key)
+    except ClientError:
+        pass
+
+
+@app.after_request
+def _api_cors(response):
+    if request.path.startswith("/api/"):
+        origin = request.headers.get("Origin")
+        allowed = os.environ.get("WEB_ALLOWED_ORIGIN", "*")
+        response.headers["Access-Control-Allow-Origin"] = origin if allowed == "*" and origin else allowed
+        response.headers["Access-Control-Allow-Headers"] = "Authorization,Content-Type"
+        response.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
+        response.headers["Access-Control-Max-Age"] = "600"
+    return response
+
+
+@app.route("/api/<path:_path>", methods=["OPTIONS"])
+def api_options(_path):
+    return ("", 204)
+
+
+@app.route("/api/auth/me")
+def api_auth_me():
+    user = g.current_user
+    return jsonify({
+        "sub": user.get("sub"),
+        "email": user.get("email", ""),
+        "status": user.get("status", "pending"),
+        "role": user.get("role", "user"),
+        "is_admin": _is_admin(user),
+        "default_admin": user.get("email", "").lower() == DEFAULT_ADMIN_EMAIL,
+    })
+
+
+@app.route("/api/admin/users")
+def api_admin_users():
+    return jsonify({
+        "users": [
+            {
+                "sub": item.get("sub"),
+                "email": item.get("email", ""),
+                "status": item.get("status", "pending"),
+                "role": item.get("role", "user"),
+                "created_at": item.get("created_at", ""),
+                "updated_at": item.get("updated_at", ""),
+                "default_admin": item.get("email", "").lower() == DEFAULT_ADMIN_EMAIL,
+            }
+            for item in _list_user_records()
+        ]
+    })
+
+
+@app.route("/api/admin/users/<sub>", methods=["POST"])
+def api_admin_update_user(sub):
+    if not re.fullmatch(r"[A-Za-z0-9-]{10,128}", sub):
+        return jsonify({"error": "用户标识无效"}), 400
+    record = _load_user_record(sub)
+    if not record:
+        return jsonify({"error": "用户不存在"}), 404
+    action = (request.get_json(silent=True) or {}).get("action", "")
+    protected = record.get("email", "").lower() == DEFAULT_ADMIN_EMAIL
+    if protected and action in {"disable", "revoke_admin"}:
+        return jsonify({"error": "默认管理员不能被停用或取消管理员权限"}), 400
+    if sub == g.current_user.get("sub") and action in {"disable", "revoke_admin"}:
+        return jsonify({"error": "不能移除当前登录管理员自己的权限"}), 400
+    updates = {
+        "activate": ("status", "active"),
+        "disable": ("status", "disabled"),
+        "grant_admin": ("role", "admin"),
+        "revoke_admin": ("role", "user"),
+    }
+    if action not in updates:
+        return jsonify({"error": "action 必须是 activate、disable、grant_admin 或 revoke_admin"}), 400
+    field, value = updates[action]
+    user_table.update_item(
+        Key={"sub": sub},
+        UpdateExpression=f"SET #{field} = :value, updated_at = :now",
+        ExpressionAttributeNames={f"#{field}": field},
+        ExpressionAttributeValues={":value": value, ":now": _now_iso()},
+    )
+    return jsonify({"ok": True, "user": _load_user_record(sub)})
+
+
+@app.route("/api/sessions")
+def api_sessions():
+    return jsonify(_list_sessions(g.current_user))
+
+
+@app.route("/api/upload", methods=["POST"])
+def api_upload():
+    rules_file = request.files.get("rules")
+    hb_file = request.files.get("hb")
+    if not rules_file or not hb_file:
+        return jsonify({"error": "请同时上传规则表和航班表"}), 400
+
+    sid = uuid.uuid4().hex[:12]
+    s3.upload_fileobj(rules_file, BUCKET, f"sessions/{sid}/rules.xlsx")
+    s3.upload_fileobj(hb_file, BUCKET, f"sessions/{sid}/hb.xlsx")
+    exec_resp = sfn.start_execution(
+        stateMachineArn=SM_ARN,
+        name=f"cyts-{sid}",
+        input=json.dumps({"session_id": sid}),
+    )
+    _put_s3_json(f"sessions/{sid}/meta.json", {
+        "session_id": sid,
+        "owner_sub": g.current_user["sub"],
+        "owner_email": g.current_user.get("email", ""),
+        "execution_arn": exec_resp["executionArn"],
+        "step": "extracting",
+        "created_at": exec_resp["startDate"].isoformat(),
+    })
+    return jsonify({"session_id": sid}), 201
+
+
+@app.route("/api/session/<sid>")
+def api_session(sid):
+    meta = _load_s3_json(f"sessions/{sid}/meta.json")
+    if not meta:
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify({
+        "meta": meta,
+        "exec_status": _get_execution_status(meta.get("execution_arn", "")),
+        "step": _derive_step(sid, meta),
+        "failure": _get_failure_info(sid, meta),
+        "session_id": sid,
+    })
+
+
+@app.route("/api/session/<sid>/delete", methods=["POST", "DELETE"])
+def api_delete_session(sid):
+    """API endpoint for the static frontend to delete one session."""
+    if not _SESSION_ID_RE.fullmatch(sid):
+        return jsonify({"error": "任务编号无效"}), 400
+
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    execution_arn = meta.get("execution_arn")
+    if execution_arn and _get_execution_status(execution_arn) == "RUNNING":
+        try:
+            sfn.stop_execution(
+                executionArn=execution_arn,
+                cause="用户删除历史任务",
+            )
+        except ClientError as exc:
+            return jsonify({
+                "error": "停止任务失败，未删除数据",
+                "code": exc.response.get("Error", {}).get("Code", "AWS错误"),
+            }), 409
+
+    try:
+        deleted = _delete_session_objects(sid)
+    except (ClientError, ValueError, RuntimeError) as exc:
+        return jsonify({"error": f"删除任务失败：{exc}"}), 500
+    return jsonify({"ok": True, "deleted": deleted})
+
+
+@app.route("/api/session/<sid>/review/constraints", methods=["GET", "POST"])
+def api_review_constraints(sid):
+    review, data = _api_constraints(sid)
+    if not review:
+        return jsonify({"error": "规则数据尚未就绪"}), 404
+    if request.method == "GET":
+        return jsonify({
+            "constraints": data["constraints"],
+            "version": data["version"],
+            "validation": data.get("validation", {}),
+        })
+
+    payload = request.get_json(silent=True) or {}
+    parsed = {
+        "version": payload.get("version", data.get("version", 1)),
+        "constraints": payload.get("constraints", []),
+        "validation": data.get("validation", {}),
+    }
+    task_token = review["task_token"]
+    if task_token.startswith("fake-"):
+        _put_s3_json(f"sessions/{sid}/constraints.json", parsed)
+    else:
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"constraints_json": parsed}, ensure_ascii=False),
+        )
+    _api_delete(f"sessions/{sid}/review_constraints.json")
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    meta["step"] = "reviewing_resources"
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/session/<sid>/review/resources", methods=["GET", "POST"])
+def api_review_resources(sid):
+    review, data = _api_resources(sid)
+    if not review:
+        return jsonify({"error": "资源数据尚未就绪"}), 404
+    if request.method == "GET":
+        return jsonify(data)
+
+    parsed = request.get_json(silent=True)
+    if not isinstance(parsed, dict):
+        return jsonify({"error": "资源数据必须是 JSON 对象"}), 400
+    task_token = review["task_token"]
+    if task_token.startswith("fake-"):
+        _put_s3_json(f"sessions/{sid}/resources.json", parsed)
+        _put_s3_json(f"sessions/{sid}/solve_result.json", {
+            "status": "TEST_MODE", "message": "测试模式：未实际运行求解器",
+            "num_assigned": 0, "convenience_score": 0, "cost_score": 0,
+        })
+        step = "done"
+    else:
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"resources_json": parsed}, ensure_ascii=False),
+        )
+        step = "solving"
+    _api_delete(f"sessions/{sid}/review_resources.json")
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    meta["step"] = step
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/session/<sid>/result")
+def api_result(sid):
+    solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
+    if not solve_result:
+        return jsonify({"error": "航班分配尚未完成"}), 404
+    return jsonify({
+        "result": solve_result,
+        "can_decide": _load_s3_json(f"sessions/{sid}/review_decision.json") is not None,
+    })
+
+
+@app.route("/api/session/<sid>/decide", methods=["POST"])
+def api_decide(sid):
+    decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
+    if not decision:
+        return jsonify({"error": "当前任务无法执行该操作"}), 404
+    payload = request.get_json(silent=True) or {}
+    action = payload.get("action", "")
+    if action not in {"loop", "finish"}:
+        return jsonify({"error": "action 必须是 loop 或 finish"}), 400
+
+    task_token = decision["task_token"]
+    if not task_token.startswith("fake-"):
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"action": action}, ensure_ascii=False),
+        )
+    _api_delete(f"sessions/{sid}/review_decision.json")
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    if action == "loop":
+        for key in ["solve_result.json", "solution.csv", "stats.csv"]:
+            _api_delete(f"sessions/{sid}/{key}")
+        meta["step"] = "reviewing_constraints"
+    else:
+        meta["step"] = "finished"
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+    return jsonify({"ok": True, "action": action})
+
+
+@app.route("/api/session/<sid>/download/<filename>")
+def api_download(sid, filename):
+    if filename not in {"solution.csv", "stats.csv"}:
+        return jsonify({"error": "文件不存在"}), 404
+    key = f"sessions/{sid}/{filename}"
+    try:
+        s3.head_object(Bucket=BUCKET, Key=key)
+        url = s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": BUCKET, "Key": key},
+            ExpiresIn=900,
+        )
+        return jsonify({"url": url})
+    except ClientError:
+        return jsonify({"error": "文件尚未生成"}), 404
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5001, debug=True)
