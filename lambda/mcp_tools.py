@@ -535,6 +535,18 @@ def _read_extraction(args):
         return _error(str(exc))
 
 def _normalize_constraint_output(data, *, validated=False):
+    # resources.json uses the canonical field "职级"; the workbook header
+    # "职级分类" must be mapped before the shared constraint validator runs.
+    if isinstance(data, dict) and isinstance(data.get("constraints"), list):
+        for constraint in data["constraints"]:
+            if not isinstance(constraint, dict) or constraint.get("type") != "cabin_min":
+                continue
+            params = constraint.get("params")
+            condition = params.get("if") if isinstance(params, dict) else None
+            if not isinstance(condition, dict):
+                continue
+            if "职级分类" in condition and "职级" not in condition:
+                condition["职级"] = condition.pop("职级分类")
     try:
         return normalize_constraint_document(data, validated=validated)
     except ConstraintParamError as exc:
