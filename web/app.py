@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timezone
 from functools import wraps
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from flask import Flask, render_template, request, redirect, url_for, flash, send_file, jsonify, g
 try:
@@ -63,7 +64,17 @@ COGNITO_ISSUER = (
     if COGNITO_USER_POOL_ID else None
 )
 
-s3 = boto3.client("s3", region_name=REGION)
+# 强制使用当前区域的标准 S3 虚拟主机端点和 SigV4，避免旧式
+# s3-<region> 端点生成 SigV2 预签名 URL 后发生区域重定向。
+s3 = boto3.client(
+    "s3",
+    region_name=REGION,
+    endpoint_url=f"https://s3.{REGION}.amazonaws.com",
+    config=Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "virtual"},
+    ),
+)
 sfn = boto3.client("stepfunctions", region_name=REGION)
 dynamodb = boto3.resource("dynamodb", region_name=REGION)
 user_table = dynamodb.Table(USERS_TABLE)

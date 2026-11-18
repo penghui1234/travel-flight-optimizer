@@ -9,6 +9,10 @@ lambda/*.zip
 *.log
 # 本地业务样例数据（不上传）
 zqlDocs/
+generated-test-data/
+
+# draw.io 等桌面应用生成的临时文件
+.$*.dtmp
 
 # Python 字节码与测试缓存
 *.py[cod]
