@@ -590,9 +590,9 @@ def review_resources(sid):
 
     # 合并 4 个资源提取结果（State Machine 分别保存）
     def _safe(d, key):
-        # 处理 people_llm.json 是数组的情况
+        # people_llm.json 与 lcc_llm.json 都可能以数组形式存储。
         if isinstance(d, list):
-            return d if key == "persons" else []
+            return d if key in {"persons", "airlines"} else []
         return (d or {}).get(key, [])
 
     # 循环重审时优先展示上一轮已审核的 resources.json（保留用户编辑）
@@ -633,20 +633,13 @@ def review_resources(sid):
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json)
 
-        # 检查是否是测试 token
+        # 审核资源可能很大，不能放进 Step Functions task token 的回调负载。
+        # 先将完整文档写入会话 S3 前缀，再仅回传小型控制消息。
+        resource_key = f"sessions/{sid}/resources.json"
+        _put_s3_json(resource_key, parsed)
         task_token = review["task_token"]
         if task_token.startswith("fake-"):
-            # 测试模式：保存数据到 S3
             flash("资源已保存", "success")
-            _put_s3_json(f"sessions/{sid}/resources.json", parsed)
-
-            # 删除 review_resources.json，避免重复显示审核页面
-            try:
-                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_resources.json")
-            except:
-                pass
-
-            # 创建假的求解结果
             _put_s3_json(f"sessions/{sid}/solve_result.json", {
                 "status": "TEST_MODE",
                 "message": "测试模式：未实际运行求解器",
@@ -659,23 +652,25 @@ def review_resources(sid):
             meta["step"] = "done"
             _put_s3_json(f"sessions/{sid}/meta.json", meta)
         else:
-            # 真实 token，提交到 Step Functions
-            sfn.send_task_success(
-                taskToken=task_token,
-                output=json.dumps({"resources_json": parsed}, ensure_ascii=False),
-            )
-            flash("资源已确认，正在分配航班（最长 2 分钟）…", "info")
-
-            # 删除 review_resources.json，避免重复显示审核页面
             try:
-                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_resources.json")
-            except:
-                pass
+                sfn.send_task_success(
+                    taskToken=task_token,
+                    output=json.dumps({"resources_key": resource_key}),
+                )
+            except ClientError as exc:
+                flash(
+                    "资源已保存，但恢复工作流失败，请重试："
+                    f"{exc.response['Error'].get('Code', 'AWS错误')}",
+                    "error",
+                )
+                return redirect(url_for("review_resources", sid=sid))
+            flash("资源已确认，正在分配航班（最长 2 分钟）…", "info")
 
             meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
             meta["step"] = "solving"
             _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
+        _api_delete(f"sessions/{sid}/review_resources.json")
         return redirect(url_for("session_status", sid=sid))
 
     resources_json = json.dumps(llm_resources, ensure_ascii=False, indent=2) if llm_resources else "{}"
@@ -825,8 +820,9 @@ def _api_resources(sid):
         return review, approved
 
     def safe(data, key):
+        # people_llm.json 与 lcc_llm.json 都可能以数组形式存储。
         if isinstance(data, list):
-            return data if key == "persons" else []
+            return data if key in {"persons", "airlines"} else []
         return (data or {}).get(key, [])
 
     people = _load_s3_json(f"sessions/{sid}/people_llm.json")
@@ -1047,19 +1043,32 @@ def api_review_resources(sid):
     parsed = request.get_json(silent=True)
     if not isinstance(parsed, dict):
         return jsonify({"error": "资源数据必须是 JSON 对象"}), 400
+    try:
+        parsed = normalize_resources_document(parsed)
+    except ResourceValidationError as exc:
+        return jsonify({"error": f"资源校验失败：{exc}"}), 400
+
+    # 完整资源直接持久化到 S3；Step Functions callback 仅传递控制信息。
+    resource_key = f"sessions/{sid}/resources.json"
+    _put_s3_json(resource_key, parsed)
     task_token = review["task_token"]
     if task_token.startswith("fake-"):
-        _put_s3_json(f"sessions/{sid}/resources.json", parsed)
         _put_s3_json(f"sessions/{sid}/solve_result.json", {
             "status": "TEST_MODE", "message": "测试模式：未实际运行求解器",
             "num_assigned": 0, "convenience_score": 0, "cost_score": 0,
         })
         step = "done"
     else:
-        sfn.send_task_success(
-            taskToken=task_token,
-            output=json.dumps({"resources_json": parsed}, ensure_ascii=False),
-        )
+        try:
+            sfn.send_task_success(
+                taskToken=task_token,
+                output=json.dumps({"resources_key": resource_key}),
+            )
+        except ClientError as exc:
+            return jsonify({
+                "error": "资源已保存，但恢复工作流失败，请重试",
+                "code": exc.response["Error"].get("Code", "AWS错误"),
+            }), 409
         step = "solving"
     _api_delete(f"sessions/{sid}/review_resources.json")
     meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}

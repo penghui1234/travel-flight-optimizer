@@ -148,6 +148,7 @@
     },
     "WaitForResourceReview": {
       "Type": "Task",
+      "Comment": "用户审核的完整资源由 Web Lambda 写入 S3；task token 仅恢复工作流。",
       "Resource": "arn:aws:states:::aws-sdk:s3:putObject.waitForTaskToken",
       "Arguments": {
         "Bucket": "__BUCKET__",
@@ -155,21 +156,7 @@
         "Body": "{% \"{\\\"session_id\\\":\\\"\" & $sessionId & \"\\\",\\\"step\\\":\\\"resources\\\",\\\"task_token\\\":\\\"\" & $states.context.Task.Token & \"\\\"}\" %}",
         "ContentType": "application/json"
       },
-      "Assign": {
-        "resourcesJson": "{% $states.result.resources_json %}"
-      },
       "TimeoutSeconds": 86400,
-      "Next": "SaveApprovedResources"
-    },
-    "SaveApprovedResources": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
-      "Arguments": {
-        "Bucket": "__BUCKET__",
-        "Key": "{% \"sessions/\" & $sessionId & \"/resources.json\" %}",
-        "Body": "{% $resourcesJson %}",
-        "ContentType": "application/json"
-      },
       "Next": "Solve"
     },
     "Solve": {
