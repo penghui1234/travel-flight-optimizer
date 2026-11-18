@@ -43,7 +43,7 @@ API Gateway、Cognito、DynamoDB、CloudFront、CloudWatch Logs、Secrets Manage
 sudo mkdir -p /opt/travel-flight-optimizer
 sudo chown "$USER":"$USER" /opt/travel-flight-optimizer
 
-git clone git@github.com:nwcd-samples/travel-flight-optimizer.git \
+git clone git@github.com:penghui1234/travel-flight-optimizer.git \
   /opt/travel-flight-optimizer
 ```
 
@@ -363,7 +363,7 @@ pip install -r requirements.txt
 GitHub 不支持使用账号密码执行 HTTPS Git 操作。推荐改用 SSH：
 
 ```bash
-git clone git@github.com:nwcd-samples/travel-flight-optimizer.git \
+git clone git@github.com:penghui1234/travel-flight-optimizer.git \
   /opt/travel-flight-optimizer
 ```
 
