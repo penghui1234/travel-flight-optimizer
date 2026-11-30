@@ -1,0 +1,2616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>排班优化平台 · 完整应用原型</title>
+<style>
+/* =========================================================
+ * 基础(与 rule-config-prototype 视觉一致)
+ * ========================================================= */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  background: #f3f5f7; color: #1f2937; font-size: 14px; line-height: 1.6;
+}
+h2 { font-size: 17px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.muted { color: #6b7280; font-size: 13px; }
+.muted-sm { color: #9ca3af; font-size: 12px; font-weight: 400; }
+code { background: #f1f5f9; padding: 1px 5px; border-radius: 3px; font-size: .82rem; }
+
+/* =========================================================
+ * 顶栏
+ * ========================================================= */
+.topbar { background: #0f172a; color: #fff; position: sticky; top: 0; z-index: 30; }
+.topbar-inner {
+  height: 56px; padding: 0 24px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.brand { font-size: 15px; font-weight: 600; letter-spacing: .5px; }
+.brand-sub { font-weight: 400; color: #94a3b8; margin-left: 10px; font-size: 13px; }
+.topbar-right { display: flex; align-items: center; gap: 14px; }
+.domain-switch { display: flex; background: rgba(255,255,255,.08); border-radius: 8px; padding: 3px; }
+/* 领域切换:下拉样式 */
+.domain-select {
+  appearance: none; -webkit-appearance: none;
+  background: rgba(255,255,255,.08) url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23cbd5e1' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 10px center;
+  border: 1px solid rgba(255,255,255,.18); border-radius: 8px;
+  color: #fff; font-size: 13px; font-family: inherit;
+  padding: 7px 30px 7px 12px; cursor: pointer;
+}
+.domain-select:hover { background-color: rgba(255,255,255,.14); }
+.domain-select:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+.domain-select option { color: #1f2937; background: #fff; }
+.seg {
+  border: none; background: transparent; color: #cbd5e1; font-size: 13px;
+  padding: 6px 16px; border-radius: 6px; cursor: pointer; font-family: inherit;
+}
+.seg-active { background: #2563eb; color: #fff; }
+.user-chip {
+  font-size: 12px; color: #e2e8f0; background: rgba(255,255,255,.1);
+  border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: 3px 11px;
+}
+.link-btn {
+  border: none; background: none; color: #94a3b8; font-size: 12.5px;
+  cursor: pointer; font-family: inherit;
+}
+.link-btn:hover { color: #fff; }
+
+/* =========================================================
+ * 布局:侧边导航 + 主区
+ * ========================================================= */
+.layout { display: flex; min-height: calc(100vh - 56px); }
+.sidebar {
+  width: 196px; flex-shrink: 0; background: #fff; border-right: 1px solid #e5e7eb;
+  padding: 16px 10px;
+}
+.nav-item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  border: none; background: none; font-family: inherit; font-size: 13.5px; color: #4b5563;
+  padding: 10px 12px; border-radius: 8px; cursor: pointer; text-align: left; margin-bottom: 2px;
+}
+.nav-item:hover { background: #f3f4f6; }
+.nav-item.nav-active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.nav-icon { width: 18px; text-align: center; color: #9ca3af; }
+.nav-active .nav-icon { color: #2563eb; }
+.nav-badge {
+  margin-left: auto; background: #ef4444; color: #fff; font-size: 11px;
+  border-radius: 999px; padding: 0 6px; line-height: 16px;
+}
+.nav-dot { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: #2563eb; }
+.nav-group { font-size: 11px; color: #9ca3af; padding: 14px 12px 6px; letter-spacing: 1px; }
+main { flex: 1; padding: 24px 28px 64px; min-width: 0; }
+
+/* =========================================================
+ * 卡片 / 按钮 / 表单 / 徽章
+ * ========================================================= */
+.card {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+  padding: 18px 20px; box-shadow: 0 1px 2px rgba(16,24,40,.04); margin-bottom: 18px;
+}
+.card h2 { margin-bottom: 12px; }
+.btn {
+  border: none; background: #2563eb; color: #fff; font-family: inherit; font-size: 13px;
+  padding: 8px 18px; border-radius: 6px; cursor: pointer; text-decoration: none; display: inline-block;
+}
+.btn:hover { background: #1d4ed8; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn-success { background: #16a34a; }
+.btn-success:hover { background: #15803d; }
+.btn-ghost {
+  border: 1px solid #d1d5db; background: #fff; color: #374151; font-family: inherit;
+  font-size: 13px; padding: 8px 18px; border-radius: 6px; cursor: pointer;
+}
+.btn-danger-ghost {
+  border: 1px solid #fecaca; background: #fff; color: #b91c1c; font-family: inherit;
+  font-size: 13px; padding: 7px 14px; border-radius: 6px; cursor: pointer;
+}
+.btn-sm { padding: 6px 13px; font-size: 12.5px; }
+.inp {
+  font-family: inherit; font-size: 13px; color: #1f2937; padding: 8px 10px;
+  border: 1px solid #d1d5db; border-radius: 6px; background: #fff; width: 100%;
+}
+.inp:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
+
+.badge-st { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.badge-running { background: #dbeafe; color: #1d4ed8; }
+.badge-waiting { background: #fef9c3; color: #854d0e; }
+.badge-done { background: #dcfce7; color: #166534; }
+.badge-failed { background: #fee2e2; color: #991b1b; }
+
+.chip {
+  display: inline-flex; align-items: center; font-size: 12px; line-height: 1;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap;
+}
+.chip-hard { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.chip-soft { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.chip-src-upload { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+.chip-src-page { background: #ecfdf5; color: #047857; border-color: #d1fae5; }
+.chip-pop { background: #f8fafc; color: #334155; border-color: #e2e8f0; }
+.chip-domain { background: #eff6ff; color: #1d4ed8; border-color: #dbeafe; }
+.chip-cov-ok { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+.chip-cov-miss { background: #f8fafc; color: #94a3af; border-color: #e2e8f0; }
+.chip-type { background: #f5f3ff; color: #5b21b6; border-color: #ede9fe; }
+
+/* =========================================================
+ * 表格
+ * ========================================================= */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { padding: 9px 10px; background: #f8fafc; border-bottom: 2px solid #e2e8f0; color: #64748b; text-align: left; white-space: nowrap; }
+td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+tbody tr:hover { background: #f8fafc; }
+.cell-inp { padding: 4px 7px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px; width: 96px; font-family: inherit; }
+
+/* =========================================================
+ * 登录 / 注册 / 待激活
+ * ========================================================= */
+.auth-wrap { max-width: 420px; margin: 72px auto; }
+.auth-card {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 14px;
+  padding: 34px 32px; box-shadow: 0 18px 45px rgba(15,39,71,.08);
+}
+.auth-card h2 { font-size: 1.3rem; color: #172554; margin-bottom: 6px; }
+.auth-card .inp { height: 42px; margin: 8px 0; }
+.auth-demo {
+  margin-top: 16px; background: #f8fafc; border: 1px dashed #cbd5e1;
+  border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #64748b; line-height: 1.9;
+}
+.auth-actions { display: flex; justify-content: center; gap: 10px; margin-top: 14px; }
+.pending-box { text-align: center; padding: 40px 20px; }
+.pending-icon {
+  width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 50%;
+  background: #fef9c3; color: #b45309; font-size: 26px;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* =========================================================
+ * 工作台:上传 + 历史任务
+ * ========================================================= */
+.upload-area { border: 2px dashed #c7d2fe; border-radius: 8px; padding: 20px; background: #f8f9ff; }
+.file-row { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+.file-row label { min-width: 110px; font-size: 13px; color: #555; }
+/* 拖拽上传:两个并排拖放区 */
+.drop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.drop-zone {
+  border: 2px dashed #c7d2fe; border-radius: 10px; background: #fff;
+  padding: 26px 18px; text-align: center; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.drop-zone:hover { border-color: #818cf8; background: #f5f7ff; }
+.drop-zone.drag-over { border-color: #2563eb; background: #eff6ff; }
+.drop-zone.has-file { border-style: solid; border-color: #34d399; background: #f0fdf9; }
+.dz-icon { font-size: 26px; line-height: 1; margin-bottom: 8px; }
+.dz-title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+.dz-hint { font-size: 12px; color: #9ca3af; }
+.dz-file {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 8px;
+  background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;
+  border-radius: 999px; padding: 2px 12px; font-size: 12.5px; max-width: 100%;
+}
+.dz-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.dz-clear { border: none; background: none; color: #6b7280; cursor: pointer; font-size: 13px; padding: 0 2px; }
+.dz-clear:hover { color: #b91c1c; }
+/* 页面居中模态框(替代浏览器原生 confirm/prompt) */
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(15,23,42,.45);
+  display: flex; align-items: center; justify-content: center; z-index: 100;
+}
+.modal-card {
+  background: #fff; border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,.22);
+  width: 460px; max-width: 92vw; max-height: 84vh; overflow-y: auto; padding: 20px 22px;
+}
+.modal-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+.modal-body { font-size: 13.5px; color: #4b5563; line-height: 1.7; }
+.modal-btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.modal-field { margin-bottom: 10px; }
+.modal-field label { display: block; font-size: 12px; color: #6b7280; margin-bottom: 3px; }
+.modal-input {
+  width: 100%; border: 1px solid #d1d5db; border-radius: 6px;
+  padding: 8px 10px; font-size: 13.5px; font-family: inherit;
+}
+.modal-input:focus { outline: 2px solid #93c5fd; outline-offset: 1px; }
+/* 通用下拉(浅色系,用于表单) */
+.form-select {
+  border: 1px solid #d1d5db; border-radius: 6px; background: #fff;
+  color: #1f2937; font-size: 13px; font-family: inherit; padding: 6px 10px; cursor: pointer;
+}
+.form-select:focus { outline: 2px solid #93c5fd; outline-offset: 1px; }
+.file-row input[type=file] { flex: 1; font-size: 12.5px; }
+.parse-preview {
+  margin-top: 14px; background: #fff; border: 1px solid #e0e7ff; border-radius: 8px;
+  padding: 12px 14px; font-size: 12.5px; color: #334155; display: none;
+}
+.parse-preview.show { display: block; }
+.parse-preview ul { margin: 6px 0 0 18px; }
+
+/* =========================================================
+ * 任务流:步骤条
+ * ========================================================= */
+.steps { display: flex; gap: 0; margin-bottom: 20px; }
+.flow-step {
+  flex: 1; padding: 11px 6px; text-align: center; font-size: 12.5px;
+  background: #f1f5f9; border-right: 1px solid #e2e8f0; color: #64748b;
+}
+.flow-step:first-child { border-radius: 8px 0 0 8px; }
+.flow-step:last-child { border-radius: 0 8px 8px 0; border-right: none; }
+.flow-step.active { background: #2563eb; color: #fff; font-weight: 600; }
+.flow-step.done { background: #dcfce7; color: #166534; }
+.flow-step.waiting { background: #fef9c3; color: #854d0e; }
+
+/* =========================================================
+ * 资源确认:统计卡 + 页签
+ * ========================================================= */
+.stat-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+.stat {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+  padding: 14px 22px; text-align: center; min-width: 118px;
+}
+.stat .num { font-size: 1.7rem; font-weight: 700; color: #2563eb; }
+.stat .lbl { font-size: 12px; color: #64748b; }
+.stat.good .num { color: #16a34a; }
+.rtabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 2px solid #e2e8f0; flex-wrap: wrap; }
+.rtabs button {
+  background: #f8fafc; border: 1px solid transparent; border-bottom: 3px solid transparent;
+  border-radius: 8px 8px 0 0; padding: 9px 16px; cursor: pointer; font-size: 13px;
+  color: #64748b; margin-bottom: -2px; font-family: inherit;
+}
+.rtabs button.active { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; border-bottom-color: #4f46e5; font-weight: 700; }
+
+/* =========================================================
+ * 求解:阶段进度
+ * ========================================================= */
+.solve-idle { text-align: center; padding: 34px 0; }
+.phase { margin: 14px 0; }
+.phase-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+.phase-name { font-weight: 600; }
+.phase-st { color: #94a3af; font-size: 12px; }
+.phase-st.run { color: #2563eb; }
+.phase-st.ok { color: #16a34a; }
+.bar { height: 8px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: #2563eb; border-radius: 99px; transition: width .25s linear; }
+.bar.done > i { background: #16a34a; }
+.solve-log {
+  background: #0f172a; color: #a5f3fc; border-radius: 8px; padding: 12px 14px;
+  font-family: Consolas, "Courier New", monospace; font-size: 12px; line-height: 1.9;
+  max-height: 170px; overflow: auto; margin-top: 14px;
+}
+.solve-log .warn { color: #fbbf24; }
+.diag-box {
+  background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;
+  padding: 14px 16px; color: #7f1d1d; font-size: 13px; margin-top: 14px;
+}
+.diag-box pre { white-space: pre-wrap; font-family: inherit; font-size: 12.5px; margin-top: 8px; }
+
+/* spinner */
+.spinner {
+  width: 34px; height: 34px; border: 4px solid #e2e8f0; border-top-color: #2563eb;
+  border-radius: 50%; animation: spin .8s linear infinite; margin: 0 auto 14px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.center-card { text-align: center; padding: 38px; }
+.empty { text-align: center; color: #9ca3af; padding: 50px 0; }
+
+/* =========================================================
+ * 规则审核(任务内):覆盖条 + 行状态
+ * ========================================================= */
+.cov-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.row-approved td { background: #f0fdf4; }
+.row-rejected td { background: #fafafa; color: #9ca3af; text-decoration: line-through; }
+.row-rejected td:last-child, .row-rejected td:first-child { text-decoration: none; }
+.st-ok { color: #047857; font-size: 12px; white-space: nowrap; }
+.st-back { color: #b45309; font-size: 12px; white-space: nowrap; }
+.st-wait { color: #64748b; font-size: 12px; white-space: nowrap; }
+.constraint-section { margin-top: 18px; }
+.constraint-section-header {
+  display: flex; align-items: baseline; gap: 10px; padding: 10px 12px;
+  border: 1px solid #e2e8f0; border-bottom: none; border-radius: 7px 7px 0 0;
+}
+.constraint-section-header h3 { font-size: 14.5px; }
+.constraint-section-header span { font-size: 12px; color: #64748b; }
+.cs-hard .constraint-section-header { background: #fff1f2; color: #9f1239; }
+.cs-soft .constraint-section-header { background: #f0fdf4; color: #166534; }
+.issue-box {
+  margin-top: 16px; padding: 12px 14px; background: #fff7ed;
+  border: 1px solid #fdba74; border-radius: 6px; color: #9a3412; font-size: 13px;
+}
+.issue-box ul { margin: 6px 0 0 18px; }
+
+/* =========================================================
+ * 规则管理:列表 / 向导 / 审核中心(沿用旧原型)
+ * ========================================================= */
+.list-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }
+.rule-list { display: flex; flex-direction: column; gap: 12px; }
+.rule-card { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.rule-desc { font-size: 14.5px; font-weight: 600; margin-bottom: 8px; }
+.rule-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rule-sub { color: #9ca3af; font-size: 12px; margin-top: 8px; }
+.rule-side { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; flex-shrink: 0; }
+.st { font-size: 12px; white-space: nowrap; }
+.st-active { color: #047857; }
+.st-pending { color: #b45309; }
+.switch { position: relative; display: inline-block; width: 38px; height: 20px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider { position: absolute; inset: 0; background: #d1d5db; border-radius: 999px; cursor: pointer; transition: .15s; }
+.slider::before { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .15s; }
+.switch input:checked + .slider { background: #2563eb; }
+.switch input:checked + .slider::before { transform: translateX(18px); }
+.switch-disabled .slider { cursor: not-allowed; opacity: .55; }
+
+.wizard-card { padding: 24px 28px; }
+.wz-steps { display: flex; align-items: center; margin-bottom: 22px; }
+.wz-step { display: flex; align-items: center; gap: 8px; color: #9ca3af; font-size: 13px; }
+.wz-step .dot {
+  width: 26px; height: 26px; border-radius: 50%; background: #e5e7eb; color: #6b7280;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+}
+.wz-step.active { color: #1f2937; font-weight: 600; }
+.wz-step.active .dot { background: #2563eb; color: #fff; }
+.wz-step.done { color: #047857; }
+.wz-step.done .dot { background: #d1fae5; color: #047857; }
+.wz-line { flex: 0 0 48px; height: 1px; background: #e5e7eb; margin: 0 12px; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; margin: 16px 0 4px; }
+.tpl-card { border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px; cursor: pointer; transition: border-color .12s, box-shadow .12s; position: relative; }
+.tpl-card:hover { border-color: #93c5fd; }
+.tpl-selected { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.18); }
+.tpl-selected::after {
+  content: "✓"; position: absolute; top: 10px; right: 10px; width: 18px; height: 18px;
+  background: #2563eb; color: #fff; border-radius: 50%; font-size: 11px;
+  display: flex; align-items: center; justify-content: center;
+}
+.tpl-icon { font-size: 20px; color: #2563eb; margin-bottom: 6px; }
+.tpl-name { font-weight: 600; margin-bottom: 4px; }
+.tpl-tagline { color: #4b5563; font-size: 12.5px; margin-bottom: 8px; }
+.tpl-example { color: #6b7280; font-size: 12px; background: #f8fafc; border-radius: 6px; padding: 6px 8px; }
+.fine-print { color: #9ca3af; font-size: 12px; margin-top: 14px; }
+.wizard-actions { display: flex; justify-content: space-between; margin-top: 22px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; margin-top: 16px; }
+.form-row { display: flex; flex-direction: column; gap: 6px; }
+.form-row > label { font-size: 13px; color: #374151; font-weight: 500; }
+.span2 { grid-column: 1 / -1; }
+.radio-row { display: flex; gap: 24px; }
+.radio { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.slider-row { display: flex; align-items: center; gap: 12px; }
+.slider-row input[type="range"] { flex: 1; accent-color: #2563eb; }
+.weight-val { font-weight: 600; color: #2563eb; min-width: 20px; text-align: center; }
+.live-preview { background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 10px 14px; font-size: 13px; color: #334155; }
+.live-preview b { color: #1d4ed8; }
+.preview-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-top: 14px; }
+.preview-label { font-size: 12px; color: #9ca3af; margin-bottom: 6px; }
+.preview-sentence { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+.review-list { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.review-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* =========================================================
+ * 新增:失败态 / 行级操作 / 模板管理 / 版本历史 / 配置档案 / 治理件
+ * ========================================================= */
+.flow-step.failed { background: #fee2e2; color: #991b1b; font-weight: 600; }
+.row-disabled td { color: #9ca3af; background: #fafafa; }
+.hist-box { margin-top: 10px; border-top: 1px dashed #e5e7eb; padding-top: 8px; }
+.hist-row { display: flex; gap: 14px; font-size: 12.5px; padding: 3px 0; }
+.hist-row .muted-sm { flex-shrink: 0; min-width: 210px; }
+.trial-box { margin-top: 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 12px; font-size: 12.5px; color: #1e40af; }
+.slot-box { margin-top: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; font-size: 12.5px; color: #475569; }
+.slot-box ul { margin: 6px 0 0 18px; }
+.profile-seg { display: inline-flex; background: #f1f5f9; border-radius: 8px; padding: 3px; gap: 2px; }
+.profile-seg .seg { color: #475569; }
+.profile-seg .seg-active { color: #fff; }
+.chip-recheck-wait { background: #fef9c3; color: #854d0e; border-color: #fde68a; }
+.chip-recheck-done { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+
+/* Toast */
+.toast {
+  position: fixed; top: 16px; left: 50%; transform: translate(-50%, -8px);
+  background: #111827; color: #fff; font-size: 13px; padding: 10px 20px;
+  border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+  z-index: 99;
+}
+.toast-show { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+
+<!-- =====================================================
+     登录 / 注册 / 待激活视图(对应真实系统 Cognito 流程)
+     ===================================================== -->
+<div id="authView"></div>
+
+<!-- =====================================================
+     主框架:顶栏 + 侧边导航 + 页面区
+     ===================================================== -->
+<div id="appShell" hidden>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">排班优化平台<span class="brand-sub">出行资源分配管理系统(原型)</span></div>
+      <div class="topbar-right">
+        <select class="domain-select" id="domainSwitch" onchange="switchDomain(this.value)"></select>
+        <span class="user-chip" id="userChip"></span>
+        <button class="link-btn" onclick="logout()">退出登录</button>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main>
+      <!-- 工作台:新建任务上传 + 历史任务(对应 index.html / renderHome) -->
+      <section id="page-dashboard"></section>
+      <!-- 任务流:解析→资源确认→规则审核→求解→结果(对应 session/review/result 页) -->
+      <section id="page-task" hidden></section>
+      <!-- 规则管理:规则列表(对应旧原型规则列表) -->
+      <section id="page-rules" hidden></section>
+      <!-- 模板管理:只读视图(规则形状/参数槽位/硬软双版本/引用次数) -->
+      <section id="page-templates" hidden></section>
+      <!-- 档案管理:配置档案的新建/重命名/删除/快照内容 -->
+      <section id="page-profiles" hidden></section>
+      <!-- 规则管理:新增规则向导(对应旧原型三步向导) -->
+      <section id="page-wizard" hidden></section>
+      <!-- 审核中心(对应旧原型审核中心) -->
+      <section id="page-review" hidden></section>
+      <!-- 用户管理(对应 renderAdmin 管理员页) -->
+      <section id="page-admin" hidden></section>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div id="modalRoot"></div>
+
+<script>
+/* =========================================================
+ * 一、假数据与全局状态(纯前端闭环,无后端)
+ * ========================================================= */
+
+/* 领域元信息:航班 / 酒店 共用一套系统,字段与示例随领域切换 */
+const DOMAIN_META = {
+  flight: {
+    label: '航班排班', defaultPop: '全体乘客',
+    populations: ['全体乘客', '国际航班乘客', '国内航班乘客', '家庭旅客', '职级 M5+ 乘客'],
+    file2Label: '航班表', file2Name: 'hb.xlsx',
+    resName: '乘客', unit: '人'
+  },
+  hotel: {
+    label: '酒店排班', defaultPop: '全部住客',
+    populations: ['全部住客', '家庭住客', '长住客(7 晚以上)', '职级 M5+ 住客', '团队住客'],
+    file2Label: '房源表', file2Name: 'fy.xlsx',
+    resName: '住客', unit: '间'
+  }
+};
+
+/* 演示账号:对应真实系统的 Cognito 用户 + DynamoDB 审批记录 */
+const USERS = [
+  { sub: 'u-admin', email: 'admin@demo.com', role: 'admin', status: 'active',   defaultAdmin: true,  created: '2026-10-01' },
+  { sub: 'u-lisi',  email: 'lisi@demo.com',  role: 'user',  status: 'active',   defaultAdmin: false, created: '2026-11-03' },
+  { sub: 'u-zs',    email: 'zhangsan@demo.com', role: 'user', status: 'pending', defaultAdmin: false, created: '2026-11-28' },
+  { sub: 'u-ww',    email: 'wangwu@demo.com', role: 'user',  status: 'disabled', defaultAdmin: false, created: '2026-11-20' }
+];
+
+/* 资源数据(对应 review_resources 页的五类资源;酒店换为酒店语义) */
+const RESOURCES = {
+  flight: {
+    persons: [
+      { id: 'P001', name: '陈伟',   city: '北京', nature: 'ABO',    intent: '出席',   level: 'VIP1', cabin: '头等舱', traffic: '公司安排', arrive: '2026-12-18', leave: '2026-12-21', hukou: 'HJ-001' },
+      { id: 'P002', name: '李静',   city: '北京', nature: 'ABO',    intent: '出席',   level: 'VIP2', cabin: '商务舱', traffic: '公司安排', arrive: '2026-12-18', leave: '2026-12-21', hukou: 'HJ-001' },
+      { id: 'P003', name: '王强',   city: '上海', nature: '员工',   intent: '出席',   level: 'VIP3', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-18', leave: '2026-12-20', hukou: 'HJ-002' },
+      { id: 'P004', name: '赵敏',   city: '上海', nature: '员工',   intent: '出席',   level: 'VIP4', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-19', leave: '2026-12-21', hukou: 'HJ-003' },
+      { id: 'P005', name: '刘洋',   city: '广州', nature: '特邀家属', intent: '出席', level: 'VIP4', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-18', leave: '2026-12-21', hukou: 'HJ-004' },
+      { id: 'P006', name: '孙丽',   city: '广州', nature: 'ABO',    intent: '不出席', level: 'VIP2', cabin: '商务舱', traffic: '自行前往', arrive: '2026-12-18', leave: '2026-12-21', hukou: 'HJ-005' },
+      { id: 'P007', name: '周涛',   city: '成都', nature: '员工',   intent: '出席',   level: 'VIP5', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-19', leave: '2026-12-20', hukou: 'HJ-006' },
+      { id: 'P008', name: '吴芳',   city: '成都', nature: '员工',   intent: '出席',   level: 'VIP5', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-19', leave: '2026-12-21', hukou: 'HJ-006' }
+    ],
+    flights: [
+      { id: 'CA1234', from: '北京', to: '深圳', date: '2026-12-18', dep: '08:30', arr: '11:45', airline: 'CA' },
+      { id: 'CA4321', from: '深圳', to: '北京', date: '2026-12-21', dep: '13:00', arr: '16:20', airline: 'CA' },
+      { id: 'MU5678', from: '上海', to: '深圳', date: '2026-12-18', dep: '09:10', arr: '11:40', airline: 'MU' },
+      { id: 'MU8765', from: '深圳', to: '上海', date: '2026-12-21', dep: '14:30', arr: '16:50', airline: 'MU' },
+      { id: 'CZ3101', from: '广州', to: '深圳', date: '2026-12-18', dep: '10:00', arr: '11:10', airline: 'CZ' },
+      { id: '9C6602', from: '成都', to: '深圳', date: '2026-12-19', dep: '07:40', arr: '10:05', airline: '9C' }
+    ],
+    pairs: [
+      { id: 'PAIR-001', outbound: 'CA1234', ret: 'CA4321' },
+      { id: 'PAIR-002', outbound: 'MU5678', ret: 'MU8765' },
+      { id: 'PAIR-003', outbound: 'CZ3101', ret: 'CA4321' },
+      { id: 'PAIR-004', outbound: '9C6602', ret: 'MU8765' }
+    ],
+    connections: [
+      { id: 'CONN-001', seg1: '成都东→双流机场(高铁)', seg2: '双流→深圳(9C6602)' },
+      { id: 'CONN-002', seg1: '广州南→深圳北(高铁)', seg2: '深圳北→宝安机场(地铁)' }
+    ],
+    airlines: [
+      { id: 'CA', name: '中国国航', lcc: false },
+      { id: 'MU', name: '东方航空', lcc: false },
+      { id: 'CZ', name: '南方航空', lcc: false },
+      { id: '9C', name: '春秋航空', lcc: true }
+    ]
+  },
+  hotel: {
+    persons: [
+      { id: 'H001', name: '陈伟',   family: 'FAM-01', city: '北京', level: 'VIP1', intent: '入住',     roomPref: '行政大床房', checkin: '2026-12-18', checkout: '2026-12-21', companion: '配偶' },
+      { id: 'H002', name: '李静',   family: 'FAM-01', city: '北京', level: 'VIP2', intent: '入住',     roomPref: '行政大床房', checkin: '2026-12-18', checkout: '2026-12-21', companion: '配偶' },
+      { id: 'H003', name: '王强',   family: 'FAM-02', city: '上海', level: 'VIP3', intent: '入住',     roomPref: '大床房',     checkin: '2026-12-18', checkout: '2026-12-20', companion: '无' },
+      { id: 'H004', name: '赵敏',   family: 'FAM-03', city: '上海', level: 'VIP4', intent: '入住',     roomPref: '双床房',     checkin: '2026-12-19', checkout: '2026-12-21', companion: '子女 1 人' },
+      { id: 'H005', name: '刘洋',   family: 'FAM-04', city: '广州', level: 'VIP4', intent: '入住',     roomPref: '双床房',     checkin: '2026-12-18', checkout: '2026-12-21', companion: '子女 2 人' },
+      { id: 'H006', name: '孙丽',   family: 'FAM-05', city: '广州', level: 'VIP2', intent: '不住宿',   roomPref: '大床房',     checkin: '2026-12-18', checkout: '2026-12-21', companion: '无' },
+      { id: 'H007', name: '周涛',   family: 'FAM-06', city: '成都', level: 'VIP5', intent: '入住',     roomPref: '特价房',     checkin: '2026-12-19', checkout: '2026-12-20', companion: '无' },
+      { id: 'H008', name: '吴芳',   family: 'FAM-06', city: '成都', level: 'VIP5', intent: '入住',     roomPref: '特价房',     checkin: '2026-12-19', checkout: '2026-12-21', companion: '无' }
+    ],
+    rooms: [
+      { id: '801', type: '行政大床房', floor: 8,  cap: 2, price: 980 },
+      { id: '802', type: '行政大床房', floor: 8,  cap: 2, price: 980 },
+      { id: '601', type: '大床房',     floor: 6,  cap: 2, price: 680 },
+      { id: '602', type: '大床房',     floor: 6,  cap: 2, price: 680 },
+      { id: '501', type: '双床房',     floor: 5,  cap: 2, price: 620 },
+      { id: '502', type: '双床房',     floor: 5,  cap: 2, price: 620 },
+      { id: '301', type: '特价房',     floor: 3,  cap: 1, price: 380 },
+      { id: '302', type: '特价房',     floor: 3,  cap: 1, price: 380 }
+    ],
+    floors: [
+      { id: '8F', types: '行政大床房 ×12', rooms: 12 },
+      { id: '6F', types: '大床房 ×20',     rooms: 20 },
+      { id: '5F', types: '双床房 ×20',     rooms: 20 },
+      { id: '3F', types: '特价房 ×10',     rooms: 10 }
+    ],
+    stores: [
+      { id: 'SZ-001', name: '深圳湾旗舰店', city: '深圳', addr: '南山区科苑南路 88 号' },
+      { id: 'SZ-002', name: '深圳机场店',   city: '深圳', addr: '宝安区航城街道 12 号' }
+    ]
+  }
+};
+
+/* 大模型提取的规则(对应 review_constraints 页;type 对应 16 类标准约束) */
+function makeExtracted(domain) {
+  if (domain === 'flight') {
+    return [
+      { id: 'C-must-attend', type: 'must_attend', desc: '仅出席且公司安排的人进入分配', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A30', review: 'pending' },
+      { id: 'C-same-huji-same-flight', type: 'same_group_same_assignment', desc: '同一户籍号下的所有人员必须同一航班', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A4', review: 'pending' },
+      { id: 'C-same-city-same-port', type: 'same_group_same_field', desc: '同一属地城市必须在同一口岸', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A4', review: 'pending' },
+      { id: 'C-cabin-eligibility', type: 'cabin_eligibility', desc: '按可乘坐舱位分配,不可升舱,可降舱', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A5', review: 'pending' },
+      { id: 'C-vip12-min-c', type: 'cabin_min', desc: 'VIP1/VIP2 必须至少商务舱', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A5', review: 'pending' },
+      { id: 'C-cap80', type: 'capacity_ratio', desc: '同一航班每舱分配人数不超过该舱总机位的 80%', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A14', review: 'pending' },
+      { id: 'C-no-lcc', type: 'forbidden_for_subset', desc: '尽量不使用廉航,如必须使用只能安排口岸本地及周边城市人员', kind: 'soft', weight: 200, src: '规则表提取', origin: '规则A15', review: 'pending' },
+      { id: 'C-prefer-nearest-port', type: 'prefer_match', desc: '优先匹配离属地城市最近的口岸', kind: 'soft', weight: 150, src: '规则表提取', origin: '规则A6', review: 'pending' },
+      { id: 'C-outbound-window', type: 'prefer_attr_window', desc: '去程尽量避免早于 12 点或晚于 18 点抵达', kind: 'soft', weight: 80, src: '规则表提取', origin: '规则A16', review: 'pending' },
+      { id: 'C-connection-required', type: 'connection_required', desc: '属地城市必须有到口岸的国内联程', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则A12', review: 'pending' }
+    ];
+  }
+  return [
+    { id: 'H-must-checkin', type: 'must_attend', desc: '仅确认入住且公司承担的住客进入分配', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则B2', review: 'pending' },
+    { id: 'H-family-room-type', type: 'same_group_same_assignment', desc: '同一家庭必须安排同一房型', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则B3', review: 'pending' },
+    { id: 'H-team-floor', type: 'same_group_same_field', desc: '同一团队尽量安排同一楼层', kind: 'soft', weight: 60, src: '规则表提取', origin: '规则B4', review: 'pending' },
+    { id: 'H-room-eligibility', type: 'cabin_eligibility', desc: '按可入住房型分配,不可升档,可降档', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则B5', review: 'pending' },
+    { id: 'H-vip5-min', type: 'cabin_min', desc: '职级 M5+ 住客至少行政大床房', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则B5', review: 'pending' },
+    { id: 'H-floor-cap', type: 'capacity_ratio', desc: '每楼层入住间数不超过可售间数的 80%', kind: 'hard', weight: 100, src: '规则表提取', origin: '规则B8', review: 'pending' },
+    { id: 'H-no-promo', type: 'forbidden_for_subset', desc: '尽量不使用特价房,如必须使用仅安排单人住客', kind: 'soft', weight: 120, src: '规则表提取', origin: '规则B9', review: 'pending' },
+    { id: 'H-checkin-window', type: 'prefer_attr_window', desc: '入住办理尽量避免晚于 22:00 到店', kind: 'soft', weight: 80, src: '规则表提取', origin: '规则B11', review: 'pending' },
+    { id: 'H-avoid-move', type: 'avoid_backtracking', desc: '连住期间尽量避免中途换房', kind: 'soft', weight: 100, src: '规则表提取', origin: '规则B12', review: 'pending' }
+  ];
+}
+
+/* 标准约束类型覆盖(对应 Validator 的 coverage 复核) */
+const COVERAGE = {
+  flight: [
+    ['must_attend', '参加范围'], ['same_group_same_assignment', '同组同航班'],
+    ['same_group_same_field', '同组同口岸'], ['cabin_eligibility', '舱位资格'],
+    ['cabin_min', '舱位下限'], ['capacity', '座位上限'],
+    ['capacity_ratio', '座位比例'], ['pool_capacity_with_tolerance', '整体座位'],
+    ['forbidden_for_subset', '禁止安排'], ['prefer_match', '偏好匹配'],
+    ['prefer_attr_window', '时间偏好'], ['linked_assignment', '关联安排'],
+    ['nearest_port', '最近口岸'], ['connection_required', '国内联程'],
+    ['avoid_backtracking', '避免倒飞'], ['y_only_port_fallback', 'Y舱口岸兜底']
+  ],
+  hotel: [
+    ['must_attend', '入住范围'], ['same_group_same_assignment', '同家庭同房型'],
+    ['same_group_same_field', '同团队同楼层'], ['cabin_eligibility', '房型资格'],
+    ['cabin_min', '房型下限'], ['capacity', '楼层容量'],
+    ['capacity_ratio', '入住率上限'], ['pool_capacity_with_tolerance', '整体房量'],
+    ['forbidden_for_subset', '禁止安排'], ['prefer_match', '偏好匹配'],
+    ['prefer_attr_window', '时间偏好'], ['linked_assignment', '随行关联'],
+    ['nearest_port', '最近门店'], ['connection_required', '连住要求'],
+    ['avoid_backtracking', '避免换房'], ['y_only_port_fallback', '特价房兜底']
+  ]
+};
+
+/* 求解结果假数据 */
+const SOLUTIONS = {
+  flight: {
+    stats: { assigned: 8, total: 8, convenience: 12, cost: 42650 },
+    rows: [
+      ['P001', '陈伟', 'CA1234(北京→深圳)', 'CA4321(深圳→北京)', '头等舱', 8600],
+      ['P002', '李静', 'CA1234(北京→深圳)', 'CA4321(深圳→北京)', '商务舱', 6400],
+      ['P003', '王强', 'MU5678(上海→深圳)', 'MU8765(深圳→上海)', '经济舱', 4200],
+      ['P004', '赵敏', 'MU5678(上海→深圳)', 'MU8765(深圳→上海)', '经济舱', 4200],
+      ['P005', '刘洋', 'CZ3101(广州→深圳)', 'CA4321(深圳→北京)', '经济舱', 3600],
+      ['P006', '孙丽', '—(不出席,不分配)', '—', '—', 0],
+      ['P007', '周涛', '9C6602(成都→深圳)', 'MU8765(深圳→上海)', '经济舱', 5100],
+      ['P008', '吴芳', '9C6602(成都→深圳)', 'MU8765(深圳→上海)', '经济舱', 5100]
+    ]
+  },
+  hotel: {
+    stats: { assigned: 7, total: 8, convenience: 5, cost: 14340 },
+    rows: [
+      ['H001', '陈伟', '801', '行政大床房', '8F', '12-18 → 12-21(3 晚)', 2940],
+      ['H002', '李静', '802', '行政大床房', '8F', '12-18 → 12-21(3 晚)', 2940],
+      ['H003', '王强', '601', '大床房', '6F', '12-18 → 12-20(2 晚)', 1360],
+      ['H004', '赵敏', '501', '双床房', '5F', '12-19 → 12-21(2 晚)', 1240],
+      ['H005', '刘洋', '502', '双床房', '5F', '12-18 → 12-21(3 晚)', 1860],
+      ['H006', '孙丽', '—(不住宿,不分配)', '—', '—', '—', 0],
+      ['H007', '周涛', '301', '特价房', '3F', '12-19 → 12-20(1 晚)', 380],
+      ['H008', '吴芳', '302', '特价房', '3F', '12-19 → 12-21(2 晚)', 760]
+    ]
+  }
+};
+
+/* 不可行诊断示例(对应 InfeasibilityReport) */
+const INFEASIBLE_DEMO = {
+  flight: {
+    message: '当前规则与资源下无法完成航班分配,请调整后重试。',
+    violated: ['C-cap80 座位比例', 'C-same-huji-same-flight 同组同航班'],
+    reasons: [
+      '阻断候选:CA1234(北京→深圳)Y 舱需 42 座,可用 30 座,缺口 12 座;',
+      '户籍号 HJ-008 含 5 人,受「座位比例 80%」限制,任何航班均无法整组安排;',
+      '建议:将「座位比例」放宽至 90%,或临时停用「同户籍号同航班」,或补充航班资源后重试。'
+    ]
+  },
+  hotel: {
+    message: '当前规则与房源下无法完成房间分配,请调整后重试。',
+    violated: ['H-floor-cap 入住率上限', 'H-family-room-type 同家庭同房型'],
+    reasons: [
+      '阻断房型:行政大床房需求 14 间,可售 12 间,缺口 2 间;',
+      '家庭 FAM-11 含 3 人,无双床连通房可满足「同家庭同房型」;',
+      '建议:将「入住率上限」放宽至 90%,或允许该家庭拆分至相邻房间,或补充行政楼层房量。'
+    ]
+  }
+};
+
+/* 参数化模板库(沿用旧原型) */
+const TEMPLATES = [
+  {
+    id: 'threshold', name: '阈值型', icon: '▤',
+    tagline: '某个数值指标不超过 / 不低于给定阈值',
+    example: { flight: '经济舱客座率不超过 80%', hotel: '大床房占比不低于 30%' },
+    fields: [
+      { key: 'metric', label: '指标字段', type: 'select', optionsByDomain: {
+        flight: ['经济舱客座率', '商务舱客座率', '单航班乘客数', '口岸日出港人数'],
+        hotel:  ['单楼层入住间数', '大床房占比', '单家庭房间数'] } },
+      { key: 'direction', label: '比较方向', type: 'select', options: ['不超过', '不低于'] },
+      { key: 'value', label: '阈值', type: 'number', default: 80, min: 0 },
+      { key: 'unit', label: '单位', type: 'select', options: ['%', '人', '间', '分钟'] }
+    ],
+    describe: p => `${p.metric}${p.direction} ${p.value}${p.unit}`
+  },
+  {
+    id: 'timewindow', name: '时间窗型', icon: '◷',
+    tagline: '某个时间字段落在 / 避开指定时间窗口',
+    example: { flight: '去程抵达时间落在 06:00–18:00', hotel: '入住时间避开 22:00–次日 06:00' },
+    fields: [
+      { key: 'field', label: '时间字段', type: 'select', optionsByDomain: {
+        flight: ['去程抵达时间', '回程起飞时间', '中转衔接时长'],
+        hotel:  ['入住时间', '退房时间', '最晚到店时间'] } },
+      { key: 'mode', label: '窗口模式', type: 'select', options: ['落在窗口内', '避开窗口'] },
+      { key: 'start', label: '窗口开始', type: 'time', default: '06:00' },
+      { key: 'end', label: '窗口结束', type: 'time', default: '18:00' }
+    ],
+    describe: p => p.mode === '避开窗口'
+      ? `${p.field}避开 ${p.start}–${p.end} 时段`
+      : `${p.field}落在 ${p.start}–${p.end} 之间`
+  },
+  {
+    id: 'group', name: '分组一致型', icon: '⧉',
+    tagline: '同一分组的成员必须分配到同一资源',
+    example: { flight: '同一户籍号成员必须同航班', hotel: '同一家庭尽量同楼层' },
+    fields: [
+      { key: 'groupBy', label: '分组依据', type: 'select', optionsByDomain: {
+        flight: ['同一户籍号', '同一订单号', '同一部门'],
+        hotel:  ['同一家庭', '同一订单号', '同一团队'] } },
+      { key: 'sameField', label: '一致字段', type: 'select', optionsByDomain: {
+        flight: ['航班', '舱位', '出发口岸'],
+        hotel:  ['楼层', '楼栋', '房型'] } }
+    ],
+    describe: p => `${p.groupBy}的成员必须安排同一${p.sameField}`
+  },
+  {
+    id: 'exclusion', name: '筛选排除型', icon: '⊘',
+    tagline: '满足条件者不得分配某资源,可设例外',
+    example: { flight: '职级 M3 及以下不得分配头等舱', hotel: '携带宠物不得分配行政楼层' },
+    fields: [
+      { key: 'condField', label: '条件字段', type: 'select', optionsByDomain: {
+        flight: ['职级', '旅客类型'],
+        hotel:  ['职级', '会员等级', '同行人'] } },
+      { key: 'condVal', label: '条件值', type: 'dependentSelect', dependsOn: 'condField', mapByDomain: {
+        flight: { '职级': ['M3 及以下', 'M4 及以下', '实习生'],
+                  '旅客类型': ['无人陪伴儿童', '65 岁以上老年旅客', '国际中转旅客'] },
+        hotel:  { '职级': ['M4 及以下', '实习生'],
+                  '会员等级': ['普通会员', '银卡会员'],
+                  '同行人': ['携带儿童', '携带宠物'] } } },
+      { key: 'resource', label: '排除资源', type: 'select', optionsByDomain: {
+        flight: ['头等舱', '商务舱', '紧急出口排座位'],
+        hotel:  ['大床房', '行政楼层', '海景房'] } },
+      { key: 'exception', label: '例外说明(选填)', type: 'text', placeholder: '如:紧急任务可例外' }
+    ],
+    describe: p => `${p.condField}为「${p.condVal}」的不得分配${p.resource}` +
+                   (p.exception ? `(例外:${p.exception})` : '')
+  },
+  {
+    id: 'quota', name: '配额型', icon: 'Σ',
+    tagline: '某个资源池的总量控制在 N ± 容差',
+    example: { flight: '北京首都口岸每日出港 200 人 ±20', hotel: '大床房池每日 60 间 ±5' },
+    fields: [
+      { key: 'pool', label: '配额对象', type: 'select', optionsByDomain: {
+        flight: ['北京首都口岸', '上海浦东口岸', '每日出港总量', '热门航线池'],
+        hotel:  ['大床房池', '行政楼层', '海景房池'] } },
+      { key: 'total', label: '总量 N', type: 'number', default: 200, min: 1 },
+      { key: 'tolerance', label: '容差 ±', type: 'number', default: 20, min: 0 }
+    ],
+    describe: p => `${p.pool}总量控制在 ${p.total}(容差 ±${p.tolerance})`
+  },
+  {
+    id: 'eligibility', name: '资格映射型', icon: '✦',
+    tagline: '满足条件者至少分配某等级资源(不可更低)',
+    example: { flight: 'VIP1/VIP2 至少分配商务舱', hotel: '职级 M5+ 至少分配大床房' },
+    fields: [
+      { key: 'condField', label: '条件字段', type: 'select', optionsByDomain: {
+        flight: ['职级', '旅客类型'],
+        hotel:  ['职级', '会员等级'] } },
+      { key: 'condVal', label: '条件值', type: 'dependentSelect', dependsOn: 'condField', mapByDomain: {
+        flight: { '职级': ['VIP1', 'VIP2 及以上', 'M5 及以上'],
+                  '旅客类型': ['携婴旅客', '65 岁以上老年旅客'] },
+        hotel:  { '职级': ['M5 及以上', 'M7 及以上'],
+                  '会员等级': ['金卡会员', '白金卡会员'] } } },
+      { key: 'minLevel', label: '最低资源等级', type: 'select', optionsByDomain: {
+        flight: ['商务舱', '头等舱', '经济舱'],
+        hotel:  ['大床房', '行政大床房', '高楼层'] } }
+    ],
+    describe: p => `${p.condField}为「${p.condVal}」的至少分配${p.minLevel}`
+  },
+  {
+    id: 'follower', name: '关联跟随型', icon: '⇄',
+    tagline: '某类人必须跟随另一类人分配到同一资源',
+    example: { flight: '员工必须跟随同城 ABO 同航班', hotel: '随行家属必须跟随主住客同楼层' },
+    fields: [
+      { key: 'follower', label: '跟随者', type: 'select', optionsByDomain: {
+        flight: ['员工', '实习生', '特邀家属'],
+        hotel:  ['随行家属', '随行同事'] } },
+      { key: 'leader', label: '被跟随者', type: 'select', optionsByDomain: {
+        flight: ['ABO', '领队', 'VIP 旅客'],
+        hotel:  ['主住客', '团队领队'] } },
+      { key: 'link', label: '关联依据', type: 'select', optionsByDomain: {
+        flight: ['同一属地城市', '同一部门'],
+        hotel:  ['同一家庭', '同一团队'] } },
+      { key: 'sameField', label: '一致字段', type: 'select', optionsByDomain: {
+        flight: ['航班', '口岸'],
+        hotel:  ['楼层', '楼栋'] } }
+    ],
+    describe: p => `${p.follower}必须跟随${p.link}的${p.leader}分配同一${p.sameField}`
+  }
+];
+
+/* 模板被引用次数基数(历史任务引用;与规则列表中的实例数相加展示于模板管理页) */
+const TEMPLATE_USAGE = {
+  threshold:  { flight: 3, hotel: 2 },
+  timewindow: { flight: 2, hotel: 1 },
+  group:      { flight: 2, hotel: 2 },
+  exclusion:  { flight: 1, hotel: 2 },
+  quota:      { flight: 1, hotel: 1 },
+  eligibility: { flight: 1, hotel: 1 },
+  follower:   { flight: 1, hotel: 0 }
+};
+
+/* 配置档案(借鉴 Deputy Stress Profile / Timefold configuration profile):
+ * 一组规则的启用状态 + 软约束权重的命名快照,一键切换整套配置 */
+const PROFILES = {
+  flight: [
+    { name: '标准档', builtin: true, overrides: {
+      f1: { enabled: true }, f2: { enabled: true }, f3: { enabled: true, weight: 7 },
+      f4: { enabled: false }, f5: { enabled: false } } },
+    { name: '旺季严格档', builtin: true, overrides: {
+      f1: { enabled: true }, f2: { enabled: true }, f3: { enabled: true, weight: 9 },
+      f4: { enabled: true }, f5: { enabled: true, weight: 8 } } },
+    { name: '淡季宽松档', builtin: true, overrides: {
+      f1: { enabled: true }, f2: { enabled: true }, f3: { enabled: false },
+      f4: { enabled: false }, f5: { enabled: false } } }
+  ],
+  hotel: [
+    { name: '标准档', builtin: true, overrides: {
+      h1: { enabled: true, weight: 8 }, h2: { enabled: true, weight: 6 }, h3: { enabled: false } } },
+    { name: '旺季严格档', builtin: true, overrides: {
+      h1: { enabled: true, weight: 10 }, h2: { enabled: true, weight: 9 }, h3: { enabled: true, weight: 7 } } },
+    { name: '淡季宽松档', builtin: true, overrides: {
+      h1: { enabled: false }, h2: { enabled: true, weight: 4 }, h3: { enabled: false } } }
+  ]
+};
+
+/* 规则管理的全量规则库(source: 默认规则=系统预置 / 页面新建=后续新增;history 为版本历史留痕;规则本身无启用开关,启停由档案快照或任务内行级操作决定) */
+const rules = {
+  flight: [
+    { id: 'f1', desc: '经济舱客座率不超过 80%', source: '默认规则', hardness: 'hard', weight: null,
+      population: '全体乘客', status: 'active', template: '阈值型', time: '系统预置',
+      history: [
+        { time: '2026-11-25 09:10', user: 'admin@demo.com', change: '阈值 75% → 80%' },
+        { time: '2026-11-12 10:00', user: '系统', change: '预置默认规则' }
+      ] },
+    { id: 'f2', desc: '同一户籍号成员必须安排同一航班', source: '页面新建', hardness: 'hard', weight: null,
+      population: '全体乘客', status: 'active', template: '分组一致型', time: '2026-11-15 创建', recheck: 'done',
+      history: [
+        { time: '2026-11-16 11:20', user: 'admin@demo.com', change: '双人复核完成,标记「已复核」' },
+        { time: '2026-11-15 14:02', user: 'lisi@demo.com', change: '创建(页面新建)' }
+      ] },
+    { id: 'f3', desc: '去程航班抵达时间尽量在 18:00 前', source: '默认规则', hardness: 'soft', weight: 7,
+      population: '全体乘客', status: 'active', template: '时间窗型', time: '系统预置',
+      history: [
+        { time: '2026-11-19 16:32', user: 'lisi@demo.com', change: '权重 5 → 7' },
+        { time: '2026-11-12 10:00', user: '系统', change: '预置默认规则' }
+      ] },
+    { id: 'f4', desc: '职级 M3 及以下不得分配头等舱(例外:紧急任务)', source: '页面新建', hardness: 'hard', weight: null,
+      population: '全体乘客', status: 'active', template: '筛选排除型', time: '2026-11-20 创建',
+      history: [
+        { time: '2026-11-26 15:40', user: 'admin@demo.com', change: '编辑:描述细化,明确「紧急任务」例外情形' },
+        { time: '2026-11-20 09:15', user: 'lisi@demo.com', change: '创建(页面新建)' }
+      ] },
+    { id: 'f5', desc: '北京首都口岸每日出港总量控制在 200 人(容差 ±20)', source: '页面新建', hardness: 'soft', weight: 5,
+      population: '国内航班乘客', status: 'pending', template: '配额型', time: '2026-11-29 提交',
+      history: [
+        { time: '2026-11-29 17:05', user: 'lisi@demo.com', change: '提交审核,等待处理' }
+      ] }
+  ],
+  hotel: [
+    { id: 'h1', desc: '同一家庭成员尽量安排同一楼层', source: '页面新建', hardness: 'soft', weight: 8,
+      population: '家庭住客', status: 'active', template: '分组一致型', time: '2026-11-18 创建',
+      history: [
+        { time: '2026-11-24 10:18', user: 'admin@demo.com', change: '权重 6 → 8' },
+        { time: '2026-11-18 13:30', user: 'lisi@demo.com', change: '创建(页面新建)' }
+      ] },
+    { id: 'h2', desc: '大床房优先分配给职级 M5+ 住客(例外:团队包房)', source: '默认规则', hardness: 'soft', weight: 6,
+      population: '职级 M5+ 住客', status: 'active', template: '筛选排除型', time: '系统预置', recheck: 'done',
+      history: [
+        { time: '2026-11-12 09:00', user: 'admin@demo.com', change: '双人复核完成,标记「已复核」' },
+        { time: '2026-11-11 16:44', user: 'admin@demo.com', change: '例外说明补充「团队包房」' },
+        { time: '2026-11-10 10:00', user: '系统', change: '预置默认规则' }
+      ] },
+    { id: 'h3', desc: '每楼层入住间数控制在 40 间(容差 ±5)', source: '页面新建', hardness: 'soft', weight: 5,
+      population: '全部住客', status: 'pending', template: '配额型', time: '2026-11-29 提交',
+      history: [
+        { time: '2026-11-29 17:12', user: 'lisi@demo.com', change: '提交审核,等待处理' }
+      ] }
+  ]
+};
+
+/* 历史任务(对应首页任务列表;含一条 States.Timeout 人工审核超时的失败示例) */
+const history = [
+  { id: 'c07d33e5f1a8', domain: 'hotel',  created: '2026-11-30 09:05', owner: 'admin@demo.com', step: 'solving' },
+  { id: 'b55e81ac09f2', domain: 'flight', created: '2026-11-29 15:40', owner: 'lisi@demo.com',  step: 'review_constraints' },
+  { id: 'a91f2c04d3e7', domain: 'flight', created: '2026-11-27 10:12', owner: 'admin@demo.com', step: 'finished' },
+  { id: 'd42f7a1c8b09', domain: 'flight', created: '2026-11-26 14:20', owner: 'lisi@demo.com',  step: 'failed',
+    failReason: 'States.Timeout', failTime: '2026-11-27 14:20',
+    failStage: '规则核对(WaitForConstraintReview)' }
+];
+
+/* 全局状态 */
+const state = {
+  user: null,                 // 当前登录用户
+  domain: 'flight',           // 顶栏领域切换
+  page: 'dashboard',          // dashboard | task | rules | templates | wizard | review | admin
+  task: null,                 // 进行中任务 { id, domain, stage, extracted, solving... }
+  wizard: { step: 1, templateId: null, params: null },
+  timers: [],                 // 进度模拟定时器,离开页面时清理
+  // 通用配置项:影响成本模型/求解过程,不改分配可行性;按领域独立
+  settings: {
+    flight: { priceDiscount: 0.7, solveTimeLimit: 120, dualReview: true },
+    hotel:  { priceDiscount: 1.0, solveTimeLimit: 120, dualReview: true }
+  }
+};
+
+/* =========================================================
+ * 二、工具函数
+ * ========================================================= */
+const el = id => document.getElementById(id);
+const getTemplate = id => TEMPLATES.find(t => t.id === id);
+const meta = () => DOMAIN_META[state.domain];
+const taskMeta = () => DOMAIN_META[state.task ? state.task.domain : state.domain];
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const t = el('toast');
+  t.textContent = msg;
+  t.classList.add('toast-show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('toast-show'), 2200);
+}
+
+function clearTimers() {
+  state.timers.forEach(clearInterval);
+  state.timers.forEach(clearTimeout);
+  state.timers = [];
+}
+function later(fn, ms) { const id = setTimeout(fn, ms); state.timers.push(id); return id; }
+
+function downloadCsv(filename, csvText) {
+  // 真实 Blob 下载(加 BOM 让 Excel 正确识别中文)
+  const blob = new Blob(['' + csvText], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* =========================================================
+ * 三、登录 / 注册 / 待激活(对应 Cognito + DynamoDB 审批流)
+ * ========================================================= */
+function renderAuth(view, msg) {
+  const box = el('authView');
+  if (view === 'login') {
+    box.innerHTML = `
+      <div class="auth-wrap"><div class="auth-card">
+        <h2>登录</h2>
+        <p class="muted">排班优化平台 · 出行资源分配管理系统</p>
+        ${msg ? `<div class="issue-box" style="margin:10px 0">${esc(msg)}</div>` : ''}
+        <form onsubmit="doLogin(event)">
+          <input class="inp" id="loginEmail" type="email" placeholder="邮箱" required>
+          <input class="inp" id="loginPwd" type="password" placeholder="密码" required>
+          <button class="btn" style="width:100%;height:42px;margin-top:10px">登录</button>
+        </form>
+        <div class="auth-actions">
+          <button class="btn-ghost btn-sm" onclick="renderAuth('register')">注册账号</button>
+          <button class="btn-ghost btn-sm" onclick="toast('原型:找回密码流程略')">找回密码</button>
+        </div>
+        <div class="auth-demo">
+          原型演示账号(密码任意):<br>
+          · <code>admin@demo.com</code> 管理员 · <code>lisi@demo.com</code> 普通用户<br>
+          · <code>zhangsan@demo.com</code> 待激活(体验审批拦截)
+        </div>
+      </div></div>`;
+  } else if (view === 'register') {
+    box.innerHTML = `
+      <div class="auth-wrap"><div class="auth-card">
+        <h2>注册账号</h2>
+        <p class="muted">注册后需验证邮箱,并等待管理员激活后才能使用。</p>
+        <form onsubmit="doRegister(event)">
+          <input class="inp" type="email" placeholder="邮箱" required>
+          <input class="inp" type="password" placeholder="密码(至少 8 位,含大小写字母和数字)" required>
+          <input class="inp" type="password" placeholder="再次输入密码" required>
+          <button class="btn" style="width:100%;height:42px;margin-top:10px">注册</button>
+        </form>
+        <div class="auth-actions">
+          <button class="btn-ghost btn-sm" onclick="renderAuth('login')">返回登录</button>
+        </div>
+      </div></div>`;
+  } else if (view === 'pending') {
+    box.innerHTML = `
+      <div class="auth-wrap"><div class="auth-card pending-box">
+        <div class="pending-icon">⏳</div>
+        <h2>账号待激活</h2>
+        <p class="muted" style="margin-top:8px">
+          ${esc(state.user ? state.user.email : '')} 已注册成功。<br>
+          账号正在等待管理员激活,激活后即可登录使用。<br>
+          请联系系统管理员(admin@demo.com)。
+        </p>
+        <div class="auth-actions" style="margin-top:20px">
+          <button class="btn-ghost btn-sm" onclick="logout()">退出</button>
+        </div>
+      </div></div>`;
+  }
+  el('authView').hidden = false;
+  el('appShell').hidden = true;
+}
+
+function doLogin(e) {
+  e.preventDefault();
+  const email = el('loginEmail').value.trim().toLowerCase();
+  let u = USERS.find(x => x.email === email);
+  if (!u) {
+    // 未注册的邮箱按「注册即待审批」处理,演示审批流程
+    u = { sub: 'u-' + Date.now(), email, role: 'user', status: 'pending', defaultAdmin: false, created: '刚刚' };
+    USERS.push(u);
+  }
+  state.user = u;
+  if (u.status === 'disabled') { state.user = null; renderAuth('login', '该账号已被停用,请联系管理员。'); return; }
+  if (u.status === 'pending') { renderAuth('pending'); return; }
+  enterApp();
+}
+
+function doRegister(e) {
+  e.preventDefault();
+  toast('注册成功:验证码已发送(原型略),账号进入待激活队列');
+  renderAuth('login');
+}
+
+function enterApp() {
+  el('authView').hidden = true;
+  el('appShell').hidden = false;
+  state.page = 'dashboard';
+  renderApp();
+}
+
+function logout() {
+  clearTimers();
+  state.user = null; state.task = null; state.page = 'dashboard';
+  renderAuth('login');
+}
+
+/* =========================================================
+ * 四、顶栏 / 侧边导航 / 渲染入口
+ * ========================================================= */
+const NAV = [
+  { group: '任务' },
+  { key: 'dashboard', icon: '⊞', label: '工作台' },
+  { key: 'task',      icon: '⟳', label: '任务流程' },
+  { group: '规则平台' },
+  { key: 'rules',     icon: '▤', label: '规则管理' },
+  { key: 'templates', icon: '▦', label: '模板管理' },
+  { key: 'profiles',  icon: '▧', label: '档案管理' },
+  { key: 'review',    icon: '✓', label: '审核中心', badge: true },
+  { group: '系统' },
+  { key: 'admin',     icon: '⚙', label: '用户管理', adminOnly: true }
+];
+
+function pendingAll() {
+  const out = [];
+  ['flight', 'hotel'].forEach(d => rules[d].forEach(r => {
+    // 一审已过、进入「待复核」的规则不在待审核区重复出现(复核确认前不生效)
+    if (r.status === 'pending' && r.recheck !== 'pending') out.push({ d, r });
+  }));
+  return out;
+}
+
+/* 已通过一审、等待双人复核确认的规则(治理件:maker-checker) */
+function recheckPending() {
+  const out = [];
+  ['flight', 'hotel'].forEach(d => rules[d].forEach(r => {
+    if (r.recheck === 'pending') out.push({ d, r });
+  }));
+  return out;
+}
+
+function renderShell() {
+  // 顶栏
+  el('domainSwitch').innerHTML = Object.keys(DOMAIN_META).map(d =>
+    `<option value="${d}" ${state.domain === d ? 'selected' : ''}>${DOMAIN_META[d].label}</option>`).join('');
+  const u = state.user;
+  el('userChip').textContent = u ? `${u.email}(${u.role === 'admin' ? '管理员' : '用户'})` : '';
+  // 侧边导航
+  const pen = pendingAll().length + recheckPending().length;
+  el('sidebar').innerHTML = NAV.map(n => {
+    if (n.group) return `<div class="nav-group">${n.group}</div>`;
+    if (n.adminOnly && (!u || u.role !== 'admin')) return '';
+    const badge = n.badge && pen ? `<span class="nav-badge">${pen}</span>` : '';
+    const dot = n.key === 'task' && state.task && state.task.stage !== 'finished' ? '<span class="nav-dot"></span>' : '';
+    return `<button class="nav-item ${state.page === n.key || (n.key === 'rules' && state.page === 'wizard') ? 'nav-active' : ''}"
+      onclick="goto('${n.key}')"><span class="nav-icon">${n.icon}</span>${n.label}${badge}${dot}</button>`;
+  }).join('');
+}
+
+function switchDomain(d) {
+  if (state.domain === d) return;
+  state.domain = d;
+  state.wizard = { step: 1, templateId: null, params: null };  // 切换领域后向导重来
+  renderApp();
+}
+
+function goto(page) {
+  clearTimers();
+  state.page = page;
+  renderApp();
+}
+
+function renderApp() {
+  renderShell();
+  const pages = ['dashboard', 'task', 'rules', 'templates', 'profiles', 'wizard', 'review', 'admin'];
+  pages.forEach(p => { el('page-' + p).hidden = state.page !== p; });
+  if (state.page === 'dashboard') renderDashboard();
+  else if (state.page === 'task') renderTask();
+  else if (state.page === 'rules') renderRuleList();
+  else if (state.page === 'templates') renderTemplates();
+  else if (state.page === 'profiles') renderProfiles();
+  else if (state.page === 'wizard') renderWizard();
+  else if (state.page === 'review') renderReview();
+  else if (state.page === 'admin') renderAdmin();
+}
+
+/* =========================================================
+ * 五、工作台:新建任务上传 + 历史任务(对应 index.html)
+ * ========================================================= */
+function stepBadge(step) {
+  const map = {
+    finished: ['badge-done', '已完成'], done: ['badge-done', '待确认结果'],
+    extracting: ['badge-running', '数据准备中'], solving: ['badge-running', '分配中'],
+    failed: ['badge-failed', '失败'], aborted: ['badge-failed', '已中止'],
+    review_constraints: ['badge-waiting', '待核对'], review_resources: ['badge-waiting', '待核对'],
+    reviewing_constraints: ['badge-waiting', '待核对'], reviewing_resources: ['badge-waiting', '待核对']
+  };
+  const [cls, label] = map[step] || ['badge-running', step];
+  return `<span class="badge-st ${cls}">${label}</span>`;
+}
+
+function renderDashboard() {
+  const m = meta();
+  const rows = history.map(s => `
+    <tr>
+      <td><code>${s.id}</code></td>
+      <td>${s.created}</td>
+      <td><span class="chip chip-domain">${DOMAIN_META[s.domain].label}</span></td>
+      <td>${esc(s.owner)}</td>
+      <td>${stepBadge(s.step)}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm" onclick="openHistory('${s.id}')">查看</button>
+        <button class="btn-danger-ghost btn-sm" onclick="deleteHistory('${s.id}')">删除</button>
+      </td>
+    </tr>`).join('');
+  el('page-dashboard').innerHTML = `
+    <div class="card">
+      <h2>新建分配任务 · ${m.label}</h2>
+      <div class="upload-area">
+        <div class="drop-grid">
+          <div class="drop-zone" id="dzRules"
+               onclick="el('fileRules').click()"
+               ondragover="dzOver(event,'dzRules')" ondragleave="dzLeave('dzRules')" ondrop="dzDrop(event,'rules')">
+            <div class="dz-icon">📋</div>
+            <div class="dz-title">规则表</div>
+            <div class="dz-hint">拖文件到这里,或点击选择(.xlsx)</div>
+            <div id="dzRulesFile"></div>
+          </div>
+          <div class="drop-zone" id="dzRes"
+               onclick="el('fileRes').click()"
+               ondragover="dzOver(event,'dzRes')" ondragleave="dzLeave('dzRes')" ondrop="dzDrop(event,'res')">
+            <div class="dz-icon">📦</div>
+            <div class="dz-title">${m.file2Label}</div>
+            <div class="dz-hint">拖文件到这里,或点击选择(.xlsx)</div>
+            <div id="dzResFile"></div>
+          </div>
+        </div>
+        <input type="file" id="fileRules" accept=".xlsx" style="display:none" onchange="onPickFile()">
+        <input type="file" id="fileRes" accept=".xlsx" style="display:none" onchange="onPickFile()">
+        <div class="parse-preview" id="parsePreview"></div>
+      </div>
+      <p class="muted-sm" style="margin-top:8px">请上传规则表与${m.file2Label}(Excel 格式),可直接拖入对应区域。原型不会真正解析文件,选中后展示模拟解析结果。</p>
+      <div style="margin-top:12px;display:flex;align-items:center;gap:10px">
+        <button class="btn" onclick="startTask()">开始</button>
+        <label class="muted-sm" for="taskProfile">规则配置档案</label>
+        <select class="form-select" id="taskProfile" style="min-width:150px" onchange="onProfilePick()">
+          <option value="" selected>不使用档案(仅规则表规则)</option>
+          ${PROFILES[state.domain].map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')}
+        </select>
+        <span class="muted-sm" id="profileHint">默认不选;选择后按此档案冻结本任务的常驻规则</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>历史任务 <span class="muted-sm">(管理员可查看所有任务)</span></h2>
+      ${history.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>任务编号</th><th>创建时间</th><th>领域</th><th>创建者</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`
+      : '<div class="empty">暂无任务,请上传文件新建任务</div>'}
+    </div>`;
+}
+
+/* 拖拽上传:暂存拖入的文件(文件选择框的 files 只读,拖入的文件放 state) */
+const pickedFiles = { rules: null, res: null };
+
+function dzOver(ev, zoneId) { ev.preventDefault(); el(zoneId).classList.add('drag-over'); }
+function dzLeave(zoneId) { el(zoneId).classList.remove('drag-over'); }
+
+function dzDrop(ev, which) {
+  ev.preventDefault();
+  const zoneId = which === 'rules' ? 'dzRules' : 'dzRes';
+  el(zoneId).classList.remove('drag-over');
+  const file = ev.dataTransfer.files && ev.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.xlsx?$/i.test(file.name)) { toast('请上传 Excel 文件(.xlsx)'); return; }
+  pickedFiles[which] = file;
+  onPickFile();
+}
+
+/* 清除已选文件(点击文件名旁的 ×,阻止冒泡到选择框) */
+function dzClear(ev, which) {
+  ev.stopPropagation();
+  pickedFiles[which] = null;
+  const input = el(which === 'rules' ? 'fileRules' : 'fileRes');
+  if (input) input.value = '';
+  onPickFile();
+}
+
+function pickedFile(which) {
+  const input = el(which === 'rules' ? 'fileRules' : 'fileRes');
+  return pickedFiles[which] || (input && input.files[0]) || null;
+}
+
+function dzRefresh() {
+  [['rules', 'dzRules', 'dzRulesFile'], ['res', 'dzRes', 'dzResFile']].forEach(([which, zoneId, slotId]) => {
+    const zone = el(zoneId), slot = el(slotId);
+    if (!zone || !slot) return;
+    const f = pickedFile(which);
+    zone.classList.toggle('has-file', !!f);
+    slot.innerHTML = f
+      ? `<span class="dz-file">✓ <span>${esc(f.name)}</span><button class="dz-clear" onclick="dzClear(event,'${which}')">×</button></span>`
+      : '';
+  });
+}
+
+/* 选中文件后展示模拟解析结果(对应 read_excel_preview / extract_all_resources) */
+function onPickFile() {
+  const f1 = pickedFile('rules'), f2 = pickedFile('res');
+  const box = el('parsePreview');
+  dzRefresh();
+  if (!f1 && !f2) { box.classList.remove('show'); return; }
+  const d = state.domain;
+  const lines = [];
+  if (f1) lines.push(`<li><b>${esc(f1.name)}</b>:识别到 3 个 sheet(规则说明 / 硬规则 / 软规则),共 ${d === 'flight' ? 27 : 19} 行规则文本,待大模型提取</li>`);
+  if (f2) lines.push(d === 'flight'
+    ? `<li><b>${esc(f2.name)}</b>:识别到 2 个 sheet(人员 / 航班),83 名乘客、46 个航班、4 家航司</li>`
+    : `<li><b>${esc(f2.name)}</b>:识别到 2 个 sheet(住客 / 房间),64 名住客、52 间房、2 家门店</li>`);
+  box.innerHTML = `<b>解析预览(模拟)</b><ul>${lines.join('')}</ul>`;
+  box.classList.add('show');
+}
+
+/* 点击「开始」:创建任务并进入数据准备阶段 */
+/* 选了档案后的提示:规则表可不上传,冲突需人工裁决 */
+function onProfilePick() {
+  const v = el('taskProfile').value, hint = el('profileHint');
+  hint.textContent = v
+    ? `已选「${v}」:规则表可不上传(使用档案常驻规则);若上传的规则与档案冲突,审核时需人工裁决`
+    : '默认不选;选择后按此档案冻结本任务的常驻规则';
+}
+
+function startTask() {
+  const profileSel = el('taskProfile');
+  const profile = profileSel ? profileSel.value : '';
+  const rulesUploaded = !!pickedFile('rules');
+  pickedFiles.rules = null; pickedFiles.res = null;
+  const id = Math.random().toString(16).slice(2, 14);
+  state.task = {
+    id, domain: state.domain, stage: 'extracting', profile: profile || null,
+    rulesUploaded,
+    conflict: !!(profile && rulesUploaded),   // 档案 + 规则表同时存在 → 需人工裁决冲突
+    created: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    extracted: makeExtracted(state.domain),
+    resources: JSON.parse(JSON.stringify(RESOURCES[state.domain].persons)),
+    solveState: 'idle', infeasible: false
+  };
+  history.unshift({ id, domain: state.domain, created: state.task.created, owner: state.user.email, step: 'extracting' });
+  toast('任务已创建,正在准备数据(约几秒)…');
+  goto('task');
+  // 模拟提取进度:解析 → 大模型规则提取 → 资源就绪
+  later(() => {
+    if (!state.task || state.task.id !== id) return;
+    state.task.stage = 'resources';
+    markHistory(id, 'review_resources');
+    toast('数据准备完成,请核对资源');
+    renderApp();
+  }, 3000);
+}
+
+function openHistory(id) {
+  const h = history.find(x => x.id === id);
+  if (!h) return;
+  if (h.step === 'aborted') { toast('该任务已中止:求解被终止,数据已清理,仅保留记录'); return; }
+  if (state.task && state.task.id === id) { goto('task'); return; }
+  // 历史任务按状态打开对应阶段的演示视图(失败任务进入失败视图)
+  const stageMap = { finished: 'result', done: 'result', solving: 'solving', failed: 'failed',
+    review_constraints: 'constraints', review_resources: 'resources', extracting: 'extracting' };
+  state.task = {
+    id: h.id, domain: h.domain, stage: stageMap[h.step] || 'extracting',
+    created: h.created, extracted: makeExtracted(h.domain),
+    resources: JSON.parse(JSON.stringify(RESOURCES[h.domain].persons)),
+    solveState: h.step === 'solving' ? 'idle' : 'done', infeasible: false, readonly: true
+  };
+  if (h.step === 'finished' || h.step === 'done') state.task.stage = 'result';
+  goto('task');
+}
+
+function deleteHistory(id) {
+  const h = history.find(x => x.id === id);
+  if (!h) return;
+  // 运行中任务:先停状态机再删数据,确认后任务标记「已中止」而非直接消失
+  if (h.step === 'solving') {
+    uiConfirm({
+      title: '删除运行中任务', danger: true, okLabel: '中止并删除',
+      message: `任务 ${id} 正在运行,删除将中止求解\n(先向状态机发送中止信号,再清理任务数据)。\n\n确定继续吗?`,
+      onOk: () => {
+        h.step = 'aborted';
+        h.abortedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        if (state.task && state.task.id === id) { clearTimers(); state.task = null; }
+        toast('已发送中止信号:状态机停止后任务数据已清理,记录保留为「已中止」');
+        if (state.page === 'task') goto('dashboard'); else renderApp();
+      }
+    });
+    return;
+  }
+  uiConfirm({
+    title: '删除任务', danger: true, okLabel: '删除',
+    message: `确定删除任务 ${id} 及其所有数据吗?此操作不可恢复。`,
+    onOk: () => {
+      history.splice(history.indexOf(h), 1);
+      if (state.task && state.task.id === id) state.task = null;
+      toast('任务已删除');
+      if (state.page === 'task') goto('dashboard'); else renderApp();
+    }
+  });
+}
+
+/* =========================================================
+ * 六、任务流程页:步骤条 + 五个阶段
+ * ========================================================= */
+const FLOW_STEPS = ['上传与解析', '资源确认', '规则审核', '求解分配', '查看结果'];
+const STAGE_INDEX = { extracting: 0, resources: 1, constraints: 2, failed: 2, solving: 3, result: 4, finished: 4 };
+
+function renderTask() {
+  const t = state.task;
+  if (!t) {
+    el('page-task').innerHTML = `
+      <div class="card"><div class="empty">暂无进行中的任务<br>
+      <span class="muted-sm">在「工作台」上传规则表与资源表后,任务流程会出现在这里</span><br><br>
+      <button class="btn" onclick="goto('dashboard')">去工作台新建任务</button></div></div>`;
+    return;
+  }
+  const cur = STAGE_INDEX[t.stage] || 0;
+  const steps = FLOW_STEPS.map((s, i) => {
+    let cls = i < cur ? 'done' : (i === cur ? (t.stage === 'resources' || t.stage === 'constraints' ? 'waiting' : 'active') : '');
+    let label = `${i + 1}. ${s}`;
+    if (t.stage === 'failed' && i === cur) { cls = 'failed'; label += '(失败)'; }
+    return `<div class="flow-step ${cls}">${label}</div>`;
+  }).join('');
+  const m = taskMeta();
+  let body = '';
+  if (t.stage === 'extracting') body = stageExtracting();
+  else if (t.stage === 'resources') body = stageResources(t, m);
+  else if (t.stage === 'constraints') body = stageConstraints(t, m);
+  else if (t.stage === 'failed') body = stageFailed(t);
+  else if (t.stage === 'solving') body = stageSolving(t, m);
+  else body = stageResult(t, m);
+  el('page-task').innerHTML = `
+    <div class="steps">${steps}</div>
+    <div class="card" style="padding:10px 20px">
+      <span class="muted">任务编号 <code>${t.id}</code> · ${m.label} · 创建于 ${t.created}${t.profile ? ` · 规则配置档案 <b>${esc(t.profile)}</b><span class="muted-sm">(创建时冻结,切档案不影响本任务)</span>` : ''}</span>
+    </div>
+    ${body}`;
+  if (t.stage === 'resources') showResTab(0);
+}
+
+/* --- 阶段 1:数据准备(对应 session.html extracting) --- */
+function stageExtracting() {
+  return `<div class="card center-card">
+    <div class="spinner"></div>
+    <p>正在准备${taskMeta().resName}、资源等数据…<br>
+    <span class="muted-sm">pandas 资源提取 → 大模型规则提取 → 独立 Validator 复核,通常需要 20–40 秒(原型 3 秒)</span></p>
+  </div>`;
+}
+
+/* --- 失败视图:展示失败原因/时间点,引导重新发起或删除(对应线上 States.Timeout 病例) --- */
+function stageFailed(t) {
+  const h = history.find(x => x.id === t.id) || {};
+  return `
+    <div class="card">
+      <h2 style="color:#b91c1c">任务失败</h2>
+      <p class="muted" style="margin-top:4px">任务编号 <code>${t.id}</code> · ${taskMeta().label}</p>
+      <div class="diag-box">
+        <b>失败原因</b>
+        <pre>状态机错误码:${esc(h.failReason || 'States.Timeout')}(人工审核超时)
+失败环节:${esc(h.failStage || '规则核对(WaitForConstraintReview)')}
+等待人工处理超过 24 小时(SLA),Step Functions 按超时策略终止执行。</pre>
+        <b>失败时间点</b>
+        <pre>${esc(h.failTime || '—')}</pre>
+        <b>排查建议</b>
+        <ul style="margin:6px 0 0 18px">
+          <li>在 SLA 内完成规则核对;后续版本将提供临期提醒,避免超时;</li>
+          <li>任务数据(资源快照、规则快照)仍保留,可直接重新发起审核,无需重新上传。</li>
+        </ul>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" onclick="resumeFailedTask()">重新发起审核</button>
+        <button class="btn-danger-ghost" onclick="deleteHistory('${t.id}')">删除任务</button>
+        <button class="btn-ghost" onclick="goto('dashboard')">返回工作台</button>
+      </div>
+    </div>`;
+}
+
+function resumeFailedTask() {
+  const t = state.task;
+  if (!t) return;
+  t.stage = 'constraints';
+  t.readonly = false;
+  markHistory(t.id, 'review_constraints');
+  toast('已重新发起:回到规则核对环节,审核计时重新开始');
+  renderApp();
+}
+
+/* --- 阶段 2:资源确认(对应 review_resources 页) --- */
+function stageResources(t, m) {
+  const R = RESOURCES[t.domain];
+  const stats = t.domain === 'flight'
+    ? [['人员', t.resources.length], ['航班', R.flights.length], ['去返程组合', R.pairs.length], ['中转接驳', R.connections.length], ['航空公司', R.airlines.length]]
+    : [['住客', t.resources.length], ['房间', R.rooms.length], ['楼层', R.floors.length], ['门店', R.stores.length]];
+  const statHtml = stats.map(([l, n]) => `<div class="stat"><div class="num">${n}</div><div class="lbl">${l}</div></div>`).join('');
+  const tabs = t.domain === 'flight'
+    ? ['人员', '航班', '去返程组合', '中转接驳', '航空公司']
+    : ['住客', '房间', '楼层', '门店'];
+  return `
+    <div class="card">
+      <h2>核对资源</h2>
+      <p class="muted" style="margin-bottom:16px">
+        以下是从上传文件中整理出的资源数据,可直接编辑(带输入框的列)、删除或新增。核对无误后点击底部「确认」。
+      </p>
+      <div class="stat-row">${statHtml}</div>
+      <div class="rtabs" id="resTabs">
+        ${tabs.map((x, i) => `<button class="${i === 0 ? 'active' : ''}" onclick="showResTab(${i})">${x}</button>`).join('')}
+      </div>
+      <div id="resTabBody"></div>
+      <div style="margin-top:18px;display:flex;gap:10px">
+        <button class="btn btn-success" onclick="confirmResources()">确认${t.domain === 'flight' ? '资源' : '资源'}并继续</button>
+        <button class="btn-ghost" onclick="restartToDashboard()">返回工作台</button>
+      </div>
+    </div>`;
+}
+
+function showResTab(i) {
+  const t = state.task;
+  document.querySelectorAll('#resTabs button').forEach((b, j) => b.classList.toggle('active', i === j));
+  el('resTabBody').innerHTML = resTabHtml(t, i);
+}
+
+function personRowsHtml(t) {
+  const hotel = t.domain === 'hotel';
+  return t.resources.map((p, idx) => {
+    if (p._deleted) return '';
+    const edit1 = `<input class="cell-inp" value="${esc(hotel ? p.intent : p.intent)}" onchange="editPerson(${idx},'intent',this.value)">`;
+    const edit2 = `<input class="cell-inp" value="${esc(hotel ? p.roomPref : p.cabin)}" onchange="editPerson(${idx},'${hotel ? 'roomPref' : 'cabin'}',this.value)">`;
+    return hotel ? `
+      <tr><td><code>${p.id}</code></td><td>${esc(p.name)}</td><td>${esc(p.family)}</td><td>${esc(p.city)}</td>
+      <td><span class="chip chip-pop">${esc(p.level)}</span></td><td>${edit1}</td><td>${edit2}</td>
+      <td>${esc(p.checkin)}</td><td>${esc(p.checkout)}</td><td>${esc(p.companion)}</td>
+      <td><button class="btn-danger-ghost btn-sm" onclick="delPerson(${idx})">删</button></td></tr>`
+    : `
+      <tr><td><code>${p.id}</code></td><td>${esc(p.name)}</td><td>${esc(p.city)}</td><td>${esc(p.nature)}</td>
+      <td><span class="chip chip-pop">${esc(p.level)}</span></td><td>${edit1}</td><td>${edit2}</td>
+      <td>${esc(p.traffic)}</td><td>${esc(p.arrive)}</td><td>${esc(p.leave)}</td><td>${esc(p.hukou)}</td>
+      <td><button class="btn-danger-ghost btn-sm" onclick="delPerson(${idx})">删</button></td></tr>`;
+  }).join('');
+}
+
+function resTabHtml(t, i) {
+  const R = RESOURCES[t.domain];
+  const addBtn = `<div style="margin-top:10px"><button class="btn-ghost btn-sm" onclick="addPerson()">+ 新增${t.domain === 'hotel' ? '住客' : '人员'}</button></div>`;
+  if (i === 0) {
+    const head = t.domain === 'hotel'
+      ? '<tr><th>ID</th><th>姓名</th><th>家庭号</th><th>城市</th><th>职级</th><th>入住意向</th><th>偏好房型</th><th>入住日</th><th>离店日</th><th>同行人</th><th>操作</th></tr>'
+      : '<tr><th>ID</th><th>姓名</th><th>城市</th><th>性质</th><th>职级</th><th>出席意向</th><th>可乘坐舱位</th><th>交通</th><th>抵达日</th><th>离开日</th><th>户籍号</th><th>操作</th></tr>';
+    return `<div class="table-wrap"><table><thead>${head}</thead><tbody>${personRowsHtml(t)}</tbody></table></div>${addBtn}`;
+  }
+  if (t.domain === 'flight') {
+    if (i === 1) return `<div class="table-wrap"><table><thead><tr><th>航班号</th><th>出发地</th><th>目的地</th><th>日期</th><th>起飞</th><th>到达</th><th>航司</th></tr></thead>
+      <tbody>${R.flights.map(f => `<tr><td><b>${f.id}</b></td><td>${f.from}</td><td>${f.to}</td><td>${f.date}</td><td>${f.dep}</td><td>${f.arr}</td><td>${f.airline}</td></tr>`).join('')}</tbody></table></div>`;
+    if (i === 2) return `<div class="table-wrap"><table><thead><tr><th>ID</th><th>去程航班</th><th>回程航班</th></tr></thead>
+      <tbody>${R.pairs.map(p => `<tr><td><b>${p.id}</b></td><td>${p.outbound}</td><td>${p.ret}</td></tr>`).join('')}</tbody></table></div>`;
+    if (i === 3) return `<div class="table-wrap"><table><thead><tr><th>ID</th><th>第一段</th><th>第二段</th></tr></thead>
+      <tbody>${R.connections.map(c => `<tr><td><b>${c.id}</b></td><td>${esc(c.seg1)}</td><td>${esc(c.seg2)}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<div class="table-wrap"><table><thead><tr><th>航司代码</th><th>名称</th><th>是否廉航</th></tr></thead>
+      <tbody>${R.airlines.map(a => `<tr><td><b>${a.id}</b></td><td>${a.name}</td><td>${a.lcc ? '是' : '否'}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  if (i === 1) return `<div class="table-wrap"><table><thead><tr><th>房间号</th><th>房型</th><th>楼层</th><th>可住人数</th><th>价格(元/晚)</th></tr></thead>
+    <tbody>${R.rooms.map(r => `<tr><td><b>${r.id}</b></td><td>${r.type}</td><td>${r.floor}F</td><td>${r.cap}</td><td>${r.price}</td></tr>`).join('')}</tbody></table></div>`;
+  if (i === 2) return `<div class="table-wrap"><table><thead><tr><th>楼层</th><th>房型构成</th><th>可售间数</th></tr></thead>
+    <tbody>${R.floors.map(f => `<tr><td><b>${f.id}</b></td><td>${f.types}</td><td>${f.rooms}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>门店编号</th><th>门店名称</th><th>城市</th><th>地址</th></tr></thead>
+    <tbody>${R.stores.map(s => `<tr><td><b>${s.id}</b></td><td>${s.name}</td><td>${s.city}</td><td>${s.addr}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function editPerson(idx, field, value) {
+  state.task.resources[idx][field] = value;
+}
+function delPerson(idx) {
+  state.task.resources[idx]._deleted = true;
+  showResTab(0);
+  toast('已删除,确认后生效');
+}
+function addPerson() {
+  const t = state.task;
+  const hotel = t.domain === 'hotel';
+  const n = t.resources.length + 1;
+  t.resources.push(hotel
+    ? { id: 'H' + String(n).padStart(3, '0'), name: '新增住客', family: 'FAM-NEW', city: '北京', level: 'VIP5', intent: '入住', roomPref: '大床房', checkin: '2026-12-18', checkout: '2026-12-20', companion: '无' }
+    : { id: 'P' + String(n).padStart(3, '0'), name: '新增人员', city: '北京', nature: '员工', intent: '出席', level: 'VIP5', cabin: '经济舱', traffic: '公司安排', arrive: '2026-12-18', leave: '2026-12-20', hukou: 'HJ-NEW' });
+  showResTab(0);
+  toast('已新增一行,可在表格中编辑');
+}
+
+function confirmResources() {
+  const t = state.task;
+  const alive = t.resources.filter(p => !p._deleted).length;
+  t.stage = 'constraints';
+  markHistory(t.id, 'review_constraints');
+  toast(`资源已确认(${alive} 条${taskMeta().resName}数据),请核对规则`);
+  renderApp();
+}
+
+/* --- 阶段 3:规则审核(对应 review_constraints 页;合并模板规则与提取规则) --- */
+function mergedConstraints(t) {
+  // 全量规则库中已生效的规则(默认规则 + 页面新建)都会合并进任务审核页,来源标签区分
+  const pageRules = rules[t.domain]
+    .filter(r => r.status === 'active')
+    .map(r => ({
+      id: 'T-' + r.id, type: '', desc: r.desc,
+      kind: r.hardness, weight: r.weight || 50, src: r.source, origin: '模板:' + r.template,
+      review: 'pending'
+    }));
+  const list = t.extracted.concat(pageRules);
+  // 模板规则每次重建,审核状态(通过/退回/编辑/类别/权重/启停/删除)需从 task.reviewState 回放
+  const ov = t.reviewState || {};
+  list.forEach(c => { if (ov[c.id]) Object.assign(c, ov[c.id]); });
+  return list.filter(c => !c._deleted);
+}
+
+function saveReviewState(idx) {
+  const t = state.task, c = state._merged[idx];
+  t.reviewState = t.reviewState || {};
+  t.reviewState[c.id] = { review: c.review, desc: c.desc, kind: c.kind, weight: c.weight,
+    _editing: !!c._editing, enabledInRun: c.enabledInRun !== false, _deleted: !!c._deleted };
+}
+
+function markHistory(id, step) {
+  const h = history.find(x => x.id === id);
+  if (h) h.step = step;
+}
+
+function coverageHtml(t) {
+  const types = new Set(t.extracted.map(c => c.type));
+  const list = COVERAGE[t.domain];
+  const covered = list.filter(([k]) => types.has(k));
+  return `
+    <div style="margin-bottom:6px">
+      <b style="font-size:13px">标准约束类型覆盖:${covered.length}/${list.length}</b>
+      <span class="muted-sm">(独立 Validator 复核结果)</span>
+    </div>
+    <div class="cov-bar">
+      ${list.map(([k, label]) => types.has(k)
+        ? `<span class="chip chip-cov-ok">✓ ${label}</span>`
+        : `<span class="chip chip-cov-miss">○ ${label}</span>`).join('')}
+    </div>`;
+}
+
+function constraintRowHtml(c, idx) {
+  const stMap = { pending: '<span class="st-wait">待确认</span>', approved: '<span class="st-ok">✓ 已通过</span>', rejected: '<span class="st-back">已退回</span>' };
+  const off = c.enabledInRun === false;
+  const rowCls = off ? 'row-disabled' : (c.review === 'approved' ? 'row-approved' : (c.review === 'rejected' ? 'row-rejected' : ''));
+  const descCell = c._editing
+    ? `<input class="inp" style="min-width:320px" value="${esc(c.desc)}" onchange="saveConstraintDesc(${idx},this.value)">`
+    : esc(c.desc);
+  return `
+    <tr class="${rowCls}">
+      <td style="text-align:center;color:#94a3b8">${idx + 1}</td>
+      <td><code style="font-size:11px">${c.id}</code></td>
+      <td>${c.type ? `<span class="chip chip-type">${esc(typeLabel(c))}</span>` : '<span class="muted-sm">—</span>'}</td>
+      <td>${descCell}<div class="muted-sm" style="margin-top:3px">来源:${esc(c.origin)}</div></td>
+      <td>${c.src === '页面新建' ? '<span class="chip chip-src-page">页面新建</span>' : (c.src === '默认规则' ? '<span class="chip chip-src-upload">默认规则</span>' : '<span class="chip chip-src-upload">规则表提取</span>')}</td>
+      <td style="text-align:center">
+        <input type="checkbox" ${off ? '' : 'checked'} title="停用后保留在清单中,但不参与本轮求解" onchange="toggleConstraintEnabled(${idx})">
+      </td>
+      <td>
+        <select class="cell-inp" style="width:96px" onchange="setConstraintKind(${idx},this.value)" ${c.review === 'rejected' ? 'disabled' : ''}>
+          <option value="hard" ${c.kind === 'hard' ? 'selected' : ''}>必须满足</option>
+          <option value="soft" ${c.kind === 'soft' ? 'selected' : ''}>尽量满足</option>
+        </select>
+      </td>
+      <td><input class="cell-inp" style="width:60px" type="number" min="1" max="1000" value="${c.weight}" ${c.review === 'rejected' ? 'disabled' : ''} onchange="setConstraintWeight(${idx},this.value)"></td>
+      <td>${off ? '<span class="st-back">已停用</span>' : stMap[c.review]}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm" style="padding:4px 10px" onclick="reviewConstraint(${idx},'approved')">通过</button>
+        <button class="btn-ghost btn-sm" style="padding:4px 10px" onclick="editConstraint(${idx})">${c._editing ? '保存' : '编辑'}</button>
+        <button class="btn-danger-ghost btn-sm" style="padding:4px 10px" onclick="reviewConstraint(${idx},'rejected')">退回</button>
+        <button class="btn-danger-ghost btn-sm" style="padding:4px 10px" title="从本轮清单删除该条规则" onclick="deleteConstraint(${idx})">删除</button>
+      </td>
+    </tr>`;
+}
+
+function typeLabel(c) {
+  const hit = COVERAGE[state.task.domain].find(([k]) => k === c.type);
+  return hit ? hit[1] : c.type;
+}
+
+function stageConstraints(t, m) {
+  const list = mergedConstraints(t);
+  state._merged = list;
+  const hard = list.map((c, i) => [c, i]).filter(([c]) => c.kind === 'hard');
+  const soft = list.map((c, i) => [c, i]).filter(([c]) => c.kind !== 'hard');
+  const section = (kind, rows, title, note) => `
+    <section class="constraint-section cs-${kind}">
+      <div class="constraint-section-header"><h3>${title}</h3><span>${note} · ${rows.length} 条</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th style="width:36px">#</th><th style="width:110px">编号</th><th style="width:96px">规则类别</th>
+        <th>说明</th><th style="width:92px">来源</th><th style="width:52px">启用</th><th style="width:104px">必须/尽量</th>
+        <th style="width:72px">优先级</th><th style="width:76px">状态</th><th style="width:236px">操作</th></tr></thead>
+        <tbody>${rows.length ? rows.map(([c, i]) => constraintRowHtml(c, i)).join('') : '<tr><td colspan="10" class="empty">暂无此类规则</td></tr>'}</tbody>
+      </table></div>
+    </section>`;
+  const ok = list.filter(c => c.review === 'approved').length;
+  const back = list.filter(c => c.review === 'rejected').length;
+  return `
+    <div class="card">
+      <h2>核对规则(共 ${list.length} 条)</h2>
+      <p class="muted" style="margin-bottom:10px">
+        大模型从规则表提取的规则,与规则库中已生效的规则(默认规则 + 页面新建)合并展示(来源标签不同)。
+        行级操作:勾选「启用」参与/退出本轮求解,「删除」从本轮清单移除,软约束优先级可直接修改;「通过 / 编辑 / 退回」流程不变。
+        已通过 ${ok} 条 · 已退回 ${back} 条 · 待确认 ${list.length - ok - back} 条。
+      </p>
+      ${conflictBannerHtml(t)}
+      ${coverageHtml(t)}
+      ${section('hard', hard, '硬规则', '必须满足,否则无法形成有效分配')}
+      ${section('soft', soft, '软规则', '在满足硬规则的前提下尽量满足')}
+      <div class="issue-box">
+        <b>待确认的规则描述(Validator 提示)</b>
+        <ul><li>${t.domain === 'flight'
+          ? '规则A22「尽量考虑年长旅客」表述模糊,已按软约束(权重 50)处理,请确认。'
+          : '规则B14「长住客尽量安排高楼层」表述模糊,已按软约束(权重 40)处理,请确认。'}</li></ul>
+      </div>
+      <div style="margin-top:18px;display:flex;gap:10px">
+        <button class="btn btn-success" onclick="confirmConstraints()">确认规则,开始求解</button>
+        <button class="btn-ghost" onclick="backToResources()">返回资源确认</button>
+      </div>
+    </div>`;
+}
+
+/* 冲突裁决:档案常驻规则与规则表提取规则撞同一语义(示例:客座率 80% vs 75%),需人工二选一 */
+function conflictBannerHtml(t) {
+  if (!t.conflict || t.conflictResolved) return '';
+  return `
+    <div class="card" style="border:1px solid #f59e0b;background:#fffbeb;margin-bottom:14px">
+      <h3 style="color:#92400e">⚠ 检测到 1 处规则冲突,需人工裁决</h3>
+      <p class="muted" style="margin:6px 0">
+        档案「${esc(t.profile)}」的常驻规则与规则表提取的规则指向同一语义,参数不一致:
+      </p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>来源</th><th>规则</th><th style="width:220px">操作</th></tr></thead>
+        <tbody>
+          <tr><td><span class="chip chip-src-upload">默认规则 · ${esc(t.profile)}</span></td>
+              <td>经济舱客座率不超过 <b>80%</b></td>
+              <td><button class="btn btn-sm" onclick="resolveConflict('profile')">采用档案版本</button></td></tr>
+          <tr><td><span class="chip chip-src-upload">规则表提取 · 本次上传</span></td>
+              <td>经济舱客座率不超过 <b>75%</b></td>
+              <td><button class="btn-ghost btn-sm" onclick="resolveConflict('upload')">采用规则表版本</button></td></tr>
+        </tbody>
+      </table></div>
+      <p class="muted-sm" style="margin-top:6px">裁决结果只影响本任务;若规则表版本应长期生效,请到「规则管理」修改常驻规则。</p>
+    </div>`;
+}
+
+function resolveConflict(keep) {
+  const t = state.task;
+  t.conflictResolved = keep;
+  const list = state._merged || [];
+  const extractedIdx = list.findIndex(c => c.src === '规则表提取' && c.type === 'capacity_ratio');
+  const profileIdx = list.findIndex(c => c.src === '默认规则');
+  if (keep === 'profile') {
+    if (extractedIdx >= 0) { list[extractedIdx].review = 'rejected'; saveReviewState(extractedIdx); }
+    if (profileIdx >= 0) { list[profileIdx].review = 'approved'; saveReviewState(profileIdx); }
+    toast('已采用档案版本(80%):规则表提取的 75% 版本已退回,不参与本轮求解');
+  } else {
+    if (profileIdx >= 0) { list[profileIdx].review = 'rejected'; saveReviewState(profileIdx); }
+    if (extractedIdx >= 0) {
+      list[extractedIdx].review = 'approved';
+      list[extractedIdx].desc = '同一航班每舱分配人数不超过该舱总机位的 75%';
+      saveReviewState(extractedIdx);
+    }
+    toast('已采用规则表版本(75%):仅本任务生效,档案中的 80% 版本本轮退回');
+  }
+  renderApp();
+}
+
+function reviewConstraint(idx, v) {
+  state._merged[idx].review = v;
+  saveReviewState(idx);
+  toast(v === 'approved' ? '已通过' : '已退回,该规则不参与本轮求解');
+  renderApp();
+}
+function editConstraint(idx) {
+  const c = state._merged[idx];
+  c._editing = !c._editing;
+  saveReviewState(idx);
+  renderApp();
+}
+function saveConstraintDesc(idx, v) {
+  state._merged[idx].desc = v;
+  state._merged[idx]._editing = false;
+  saveReviewState(idx);
+  toast('规则描述已更新');
+  renderApp();
+}
+function setConstraintKind(idx, v) { state._merged[idx].kind = v; saveReviewState(idx); renderApp(); }
+function setConstraintWeight(idx, v) { state._merged[idx].weight = Number(v) || 1; saveReviewState(idx); }
+
+/* 行级操作:启用/停用(保留在清单,不参与本轮求解) */
+function toggleConstraintEnabled(idx) {
+  const c = state._merged[idx];
+  c.enabledInRun = c.enabledInRun === false;
+  saveReviewState(idx);
+  toast(c.enabledInRun ? '已启用,参与本轮求解' : '已停用:保留在清单中,不参与本轮求解');
+  renderApp();
+}
+
+/* 行级操作:从本轮清单删除该条规则 */
+function deleteConstraint(idx) {
+  const c = state._merged[idx];
+  uiConfirm({
+    title: '删除规则条目', danger: true, okLabel: '删除',
+    message: `确定从本轮清单删除规则「${c.desc.slice(0, 30)}${c.desc.length > 30 ? '…' : ''}」吗?\n删除后不进入本轮求解(对应审核页行级删除,不影响规则库)。`,
+    onOk: () => {
+      c._deleted = true;
+      saveReviewState(idx);
+      toast('已删除该规则条目,本轮求解不再考虑');
+      renderApp();
+    }
+  });
+}
+
+function backToResources() { state.task.stage = 'resources'; renderApp(); }
+
+function confirmConstraints() {
+  const t = state.task;
+  const ok = state._merged.filter(c => c.review !== 'rejected' && c.enabledInRun !== false).length;
+  t.stage = 'solving';
+  t.solveState = 'idle';
+  markHistory(t.id, 'solving');
+  toast(`规则已确认(${ok} 条参与求解),可以开始求解`);
+  renderApp();
+}
+
+/* --- 阶段 4:求解(对应 solver 两阶段:可行性 → 成本优化) --- */
+function stageSolving(t, m) {
+  if (t.solveState === 'idle') {
+    return `
+      <div class="card solve-idle">
+        <h2>求解分配</h2>
+        <p class="muted" style="margin:10px 0 18px">
+          求解器为确定性 CP-SAT,分两阶段:阶段一校验可行性(全部硬规则),阶段二在可行解上优化成本与便利度。<br>
+          已确认的规则与资源将进入求解;LLM 不直接参与分配。
+        </p>
+        <label class="radio" style="justify-content:center;display:flex;margin-bottom:16px">
+          <input type="checkbox" id="demoInfeasible"> 演示不可行场景(展示诊断报告)
+        </label>
+        <button class="btn" style="padding:10px 30px" onclick="startSolve()">开始求解</button>
+      </div>`;
+  }
+  if (t.solveState === 'running') {
+    return `
+      <div class="card">
+        <h2>正在求解…</h2>
+        <div class="phase" id="phase1">
+          <div class="phase-head"><span class="phase-name">阶段一:可行性校验(硬规则)</span><span class="phase-st run" id="phase1St">进行中</span></div>
+          <div class="bar" id="bar1"><i></i></div>
+        </div>
+        <div class="phase" id="phase2">
+          <div class="phase-head"><span class="phase-name">阶段二:成本与便利度优化</span><span class="phase-st" id="phase2St">等待</span></div>
+          <div class="bar" id="bar2"><i></i></div>
+        </div>
+        <div class="solve-log" id="solveLog"></div>
+      </div>`;
+  }
+  // 求解完成(不可行):诊断报告
+  const diag = INFEASIBLE_DEMO[t.domain];
+  return `
+    <div class="card">
+      <h2 style="color:#b91c1c">未能完成分配</h2>
+      <p class="muted" style="margin-top:4px">${diag.message}</p>
+      <div class="diag-box">
+        <b>违反的硬规则</b>
+        <div style="margin:8px 0">${diag.violated.map(v => `<span class="chip chip-hard">${esc(v)}</span>`).join(' ')}</div>
+        <b>不可行诊断(阻断候选)</b>
+        <pre>${diag.reasons.map(esc).join('\n')}</pre>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" onclick="backToConstraints()">重新调整规则与资源</button>
+        <button class="btn-ghost" onclick="downloadInfeasibleCsv()">下载未分配结果</button>
+      </div>
+    </div>`;
+}
+
+function backToConstraints() { state.task.stage = 'constraints'; state.task.solveState = 'idle'; renderApp(); }
+function restartToDashboard() { goto('dashboard'); }
+
+function solveLog(line, cls) {
+  const box = el('solveLog');
+  if (box) box.innerHTML += `<div class="${cls || ''}">${esc(line)}</div>`;
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+function setBar(barId, stId, pct, stText, stCls) {
+  const bar = el(barId), st = el(stId);
+  if (bar) bar.querySelector('i').style.width = pct + '%';
+  if (st) { st.textContent = stText; st.className = 'phase-st ' + (stCls || ''); }
+  if (pct >= 100 && bar) bar.classList.add('done');
+}
+
+function startSolve() {
+  const t = state.task;
+  t.solveState = 'running';
+  t.infeasible = !!(el('demoInfeasible') && el('demoInfeasible').checked);
+  renderApp();
+  // 阶段一:可行性校验(0 → 100,约 1.8s)
+  solveLog('[phase-1] 载入 constraints.json + resources.json');
+  solveLog('[phase-1] 编译 CP-SAT 模型:变量 1,204 · 约束 386');
+  let p1 = 0;
+  const timer1 = setInterval(() => {
+    p1 += 10;
+    setBar('bar1', 'phase1St', p1, p1 < 100 ? '进行中' : '可行 ✓', p1 < 100 ? 'run' : 'ok');
+    if (p1 >= 100) {
+      clearInterval(timer1);
+      if (t.infeasible) {
+        // 不可行路径:诊断并停止
+        solveLog('[phase-1] INFEASIBLE:进入不可行诊断(逐条试删硬规则)…', 'warn');
+        later(() => {
+          solveLog('[diagnose] 定位阻断约束 2 条,生成诊断报告', 'warn');
+          later(() => { t.solveState = 'infeasible'; markHistory(t.id, 'done'); renderApp(); }, 900);
+        }, 800);
+        return;
+      }
+      solveLog('[phase-1] 状态:FEASIBLE,便利度惩罚下限 0');
+      solveLog('[phase-2] 固定便利度上界,转入成本优化…');
+      let p2 = 0;
+      const timer2 = setInterval(() => {
+        p2 += 8;
+        setBar('bar2', 'phase2St', p2, p2 < 100 ? '进行中' : 'OPTIMAL ✓', p2 < 100 ? 'run' : 'ok');
+        if (p2 === 56) solveLog('[phase-2] 当前最优:总费用 ¥' + SOLUTIONS[t.domain].stats.cost.toLocaleString());
+        if (p2 >= 100) {
+          clearInterval(timer2);
+          solveLog('[done] 求解完成:OPTIMAL,写出 solution.csv / stats.csv');
+          later(() => {
+            t.solveState = 'done';
+            t.stage = 'result';
+            markHistory(t.id, 'done');
+            toast('求解完成,请查看结果');
+            renderApp();
+          }, 700);
+        }
+      }, 160);
+      state.timers.push(timer2);
+    }
+  }, 180);
+  state.timers.push(timer1);
+}
+
+/* --- 阶段 5:结果(对应 result.html;CSV 用 Blob 真实下载) --- */
+function stageResult(t, m) {
+  const S = SOLUTIONS[t.domain];
+  const head = t.domain === 'flight'
+    ? '<tr><th>人员ID</th><th>姓名</th><th>去程航班</th><th>回程航班</th><th>舱位</th><th>费用(元)</th></tr>'
+    : '<tr><th>住客ID</th><th>姓名</th><th>房间号</th><th>房型</th><th>楼层</th><th>入住 → 离店</th><th>房费(元)</th></tr>';
+  const rows = S.rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+  return `
+    <div class="card">
+      <h2>${t.domain === 'flight' ? '航班分配已完成' : '房间分配已完成'}</h2>
+      <p class="muted" style="margin-top:4px">任务编号 <code>${t.id}</code></p>
+      <div class="stat-row" style="margin-top:14px">
+        <div class="stat good"><div class="num">${S.stats.assigned}/${S.stats.total}</div><div class="lbl">已安排${m.resName}</div></div>
+        <div class="stat"><div class="num">${S.stats.convenience}</div><div class="lbl">出行便利度(越低越好)</div></div>
+        <div class="stat"><div class="num">¥${S.stats.cost.toLocaleString()}</div><div class="lbl">总费用</div></div>
+      </div>
+      <div class="table-wrap"><table><thead>${head}</thead><tbody>${rows}</tbody></table></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px">
+        <button class="btn btn-success" onclick="downloadSolutionCsv()">下载分配明细(CSV)</button>
+        <button class="btn" onclick="downloadStatsCsv()">下载${t.domain === 'flight' ? '座位' : '房量'}统计(CSV)</button>
+      </div>
+    </div>
+    <div class="card" style="border-left:4px solid #1d4ed8">
+      <h3>对结果满意吗?</h3>
+      <p class="muted" style="margin:6px 0 14px">不满意可返回核对环节,调整规则与资源后重新分配;满意则完成任务。</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" onclick="backToConstraints()">重新调整</button>
+        <button class="btn btn-success" onclick="finishTask()">完成任务</button>
+        <button class="btn-ghost" onclick="goto('dashboard')">返回工作台</button>
+      </div>
+    </div>`;
+}
+
+function finishTask() {
+  const t = state.task;
+  t.stage = 'finished';
+  markHistory(t.id, 'finished');
+  toast('任务已完成');
+  goto('dashboard');
+}
+
+function solutionCsvText() {
+  const t = state.task, S = SOLUTIONS[t.domain];
+  const head = t.domain === 'flight'
+    ? '人员ID,姓名,去程航班,回程航班,舱位,费用(元)'
+    : '住客ID,姓名,房间号,房型,楼层,入住,离店,房费(元)';
+  const lines = S.rows.map(r => r.join(','));
+  return head + '\n' + lines.join('\n');
+}
+function downloadSolutionCsv() { downloadCsv('solution.csv', solutionCsvText()); }
+function downloadStatsCsv() {
+  const t = state.task, S = SOLUTIONS[t.domain];
+  const text = '指标,数值\n已安排' + taskMeta().resName + ',' + S.stats.assigned + '\n总' + taskMeta().resName + '数,' + S.stats.total +
+    '\n出行便利度,' + S.stats.convenience + '\n总费用(元),' + S.stats.cost + '\n求解状态,OPTIMAL';
+  downloadCsv('stats.csv', text);
+}
+function downloadInfeasibleCsv() {
+  const t = state.task;
+  const head = t.domain === 'flight' ? '人员ID,姓名,分配结果,原因' : '住客ID,姓名,分配结果,原因';
+  const lines = t.resources.filter(p => !p._deleted).map(p =>
+    [p.id, p.name, '未分配', '资源/规则不足'].join(','));
+  downloadCsv('solution.csv', head + '\n' + lines.join('\n'));
+}
+
+/* =========================================================
+ * 七、规则管理:规则列表(沿用旧原型,融入侧边导航)
+ * ========================================================= */
+function hardChip(r) {
+  return r.hardness === 'hard'
+    ? '<span class="chip chip-hard">硬约束</span>'
+    : `<span class="chip chip-soft">软约束 · 权重 ${r.weight}</span>`;
+}
+function srcChip(r) {
+  return r.source === '页面新建'
+    ? '<span class="chip chip-src-page">页面新建</span>'
+    : '<span class="chip chip-src-upload">默认规则</span>';
+}
+
+function recheckChip(r) {
+  if (r.recheck === 'pending') return '<span class="chip chip-recheck-wait">待复核</span>';
+  if (r.recheck === 'done') return '<span class="chip chip-recheck-done">已复核</span>';
+  return '';
+}
+
+/* 版本历史留痕:所有规则变更入口共用 */
+function pushHistory(r, change) {
+  r.history = r.history || [];
+  r.history.unshift({ time: new Date().toISOString().slice(0, 16).replace('T', ' '), user: state.user ? state.user.email : '—', change });
+}
+
+function ruleCard(r, domainKey) {
+  const st = r.status === 'active'
+    ? '<span class="st st-active">● 已生效</span>'
+    : '<span class="st st-pending">● 待审核</span>';
+  const histCount = (r.history || []).length;
+  const histBox = r._showHist ? `
+    <div class="hist-box">
+      ${(r.history || []).map(h => `<div class="hist-row"><span class="muted-sm">${esc(h.time)} · ${esc(h.user)}</span><span>${esc(h.change)}</span></div>`).join('')}
+    </div>` : '';
+  return `
+    <div class="card rule-card">
+      <div class="rule-main">
+        <div class="rule-desc">${esc(r.desc)}</div>
+        <div class="rule-meta">${srcChip(r)}${hardChip(r)}<span class="chip chip-pop">适用:${esc(r.population)}</span>${recheckChip(r)}</div>
+        <div class="rule-sub">模板:${r.template} · ${r.time} ·
+          <button class="link-btn" style="color:#2563eb;padding:0" onclick="toggleRuleHistory('${domainKey}','${r.id}')">${r._showHist ? '收起' : '版本历史'}(${histCount})</button>
+          <button class="link-btn" style="color:#2563eb;padding:0;margin-left:8px" onclick="editRule('${domainKey}','${r.id}')">编辑</button>
+          <button class="link-btn" style="color:#b91c1c;padding:0;margin-left:4px" onclick="deleteRule('${domainKey}','${r.id}')">删除</button>
+        </div>
+        ${histBox}
+      </div>
+      <div class="rule-side">${st}</div>
+    </div>`;
+}
+
+/* 规则编辑(改):描述 / 权重(软约束)/ 适用人群,改动记入版本历史 */
+function editRule(domainKey, id) {
+  const r = rules[domainKey].find(x => x.id === id);
+  if (!r) return;
+  const fields = [{ key: 'desc', label: '规则描述', value: r.desc }];
+  if (r.hardness === 'soft') fields.push({ key: 'weight', label: '软约束权重(1-1000)', value: r.weight != null ? r.weight : 50, type: 'number' });
+  fields.push({ key: 'population', label: '适用人群', value: r.population });
+  uiForm({
+    title: '编辑规则', okLabel: '保存修改', fields,
+    onOk: (vals) => {
+      const changes = [];
+      if (vals.desc && vals.desc.trim() && vals.desc.trim() !== r.desc) { changes.push(`描述:「${r.desc.slice(0, 20)}…」→「${vals.desc.trim().slice(0, 20)}…」`); r.desc = vals.desc.trim(); }
+      if (r.hardness === 'soft' && vals.weight != null && String(vals.weight).trim()) {
+        const n = Number(vals.weight);
+        if (!isNaN(n) && n >= 1 && n !== r.weight) { changes.push(`权重 ${r.weight} → ${n}`); r.weight = n; }
+      }
+      if (vals.population && vals.population.trim() && vals.population.trim() !== r.population) { changes.push(`适用人群:${r.population} → ${vals.population.trim()}`); r.population = vals.population.trim(); }
+      if (changes.length) { pushHistory(r, `编辑:${changes.join(';')}`); toast('规则已更新,记入版本历史'); }
+      renderApp();
+    }
+  });
+}
+
+/* 规则删除(删):从规则库移除,并同步移出所有档案的快照 */
+function deleteRule(domainKey, id) {
+  const r = rules[domainKey].find(x => x.id === id);
+  if (!r) return;
+  uiConfirm({
+    title: '删除规则', danger: true, okLabel: '删除',
+    message: `确定删除规则「${r.desc.slice(0, 30)}${r.desc.length > 30 ? '…' : ''}」吗?\n会同时从所有配置档案的快照中移除;已在运行的任务不受影响(任务创建时已冻结)。`,
+    onOk: () => {
+      rules[domainKey] = rules[domainKey].filter(x => x.id !== id);
+      PROFILES[domainKey].forEach(p => { delete p.overrides[id]; });
+      toast('规则已删除,相关档案快照已同步移除');
+      renderApp();
+    }
+  });
+}
+
+function toggleRuleHistory(domainKey, id) {
+  const r = rules[domainKey].find(x => x.id === id);
+  if (!r) return;
+  r._showHist = !r._showHist;
+  renderApp();
+}
+
+function saveAsProfile() {
+  const d = state.domain;
+  uiForm({
+    title: '新增配置档案', okLabel: '保存档案',
+    fields: [{ key: 'name', label: '档案名称', placeholder: '如「春运保障档」' }],
+    onOk: ({ name }) => {
+      if (!name || !name.trim()) return;
+      const trimmed = name.trim();
+      if (PROFILES[d].some(p => p.name === trimmed)) { toast('已存在同名档案'); return; }
+      const overrides = {};
+      rules[d].forEach(r => { if (r.status === 'active') overrides[r.id] = { enabled: true, weight: r.weight }; });
+      PROFILES[d].push({ name: trimmed, overrides });
+      toast(`已保存档案「${trimmed}」:快照 ${Object.keys(overrides).length} 条已生效规则的启用状态与权重`);
+      renderApp();
+    }
+  });
+}
+
+/* 档案改名(改):只改名称,快照内容不变 */
+function renameProfile(name) {
+  const d = state.domain;
+  const p = PROFILES[d].find(x => x.name === name);
+  if (!p) return;
+  uiForm({
+    title: `重命名档案「${name}」`, okLabel: '重命名',
+    fields: [{ key: 'name', label: '新名称', value: name }],
+    onOk: ({ name: input }) => {
+      if (!input || !input.trim() || input.trim() === name) return;
+      const trimmed = input.trim();
+      if (PROFILES[d].some(x => x.name === trimmed)) { toast('已存在同名档案'); return; }
+      p.name = trimmed;
+      toast(`档案已重命名为「${trimmed}」`);
+      renderApp();
+    }
+  });
+}
+
+/* 档案删除(删):删除指定档案,只移除快照,不动规则库 */
+function deleteProfile(name) {
+  const d = state.domain;
+  if (PROFILES[d].length <= 1) { toast('至少保留一个档案'); return; }
+  uiConfirm({
+    title: '删除配置档案', danger: true, okLabel: '删除',
+    message: `确定删除档案「${name}」吗?\n删除只移除这套启停/权重快照,不影响规则库中的规则本身。`,
+    onOk: () => {
+      PROFILES[d] = PROFILES[d].filter(x => x.name !== name);
+      toast(`档案「${name}」已删除`);
+      renderApp();
+    }
+  });
+}
+
+/* 档案快照内容的增删改:改启用、改权重、移除条目、加入规则 */
+function profileRuleToggle(d, name, rid) {
+  const p = PROFILES[d].find(x => x.name === name);
+  if (!p) return;
+  const r = rules[d].find(x => x.id === rid);
+  const ov = p.overrides[rid] || { enabled: true, weight: r ? r.weight : null };
+  ov.enabled = !ov.enabled;
+  p.overrides[rid] = ov;
+  renderApp();
+}
+function profileRuleWeight(d, name, rid, v) {
+  const p = PROFILES[d].find(x => x.name === name);
+  if (!p) return;
+  const r = rules[d].find(x => x.id === rid);
+  const ov = p.overrides[rid] || { enabled: true, weight: r ? r.weight : null };
+  ov.weight = Number(v) || 1;
+  p.overrides[rid] = ov;
+}
+/* 档案管理页(下拉式):顶部下拉选一个档案,下方编辑该档案本身与快照内容 */
+function currentProfileSel(d) {
+  if (!state.profileSel) state.profileSel = {};
+  if (!state.profileSel[d] || !PROFILES[d].some(p => p.name === state.profileSel[d])) {
+    state.profileSel[d] = PROFILES[d][0] ? PROFILES[d][0].name : '';
+  }
+  return state.profileSel[d];
+}
+
+function pickProfileSel(v) {
+  state.profileSel = state.profileSel || {};
+  state.profileSel[state.domain] = v;
+  renderApp();
+}
+
+function renderProfiles() {
+  const d = state.domain;
+  const sel = currentProfileSel(d);
+  const p = PROFILES[d].find(x => x.name === sel);
+  // 全量快照:列出规则库全部已生效规则;未在快照中的条目按「启用 + 规则库权重」处理
+  const rows = p ? rules[d].filter(r => r.status === 'active').map(r => {
+    const ov = p.overrides[r.id] || { enabled: true, weight: r.weight };
+    return `<tr>
+      <td>${esc(r.desc)}</td>
+      <td style="width:70px;text-align:center">
+        <input type="checkbox" ${ov.enabled ? 'checked' : ''} title="该规则在此档案中是否启用"
+          onchange="profileRuleToggle('${d}','${esc(p.name)}','${r.id}')">
+      </td>
+      <td style="width:90px">
+        <input class="cell-inp" style="width:60px" type="number" min="1" max="1000" value="${ov.weight != null ? ov.weight : ''}"
+          placeholder="—" title="软约束权重(硬约束留空)" ${r.hardness === 'hard' ? 'disabled' : ''} onchange="profileRuleWeight('${d}','${esc(p.name)}','${r.id}',this.value)">
+      </td>
+    </tr>`;
+  }).join('') : '';
+  el('page-profiles').innerHTML = `
+    <div class="list-head">
+      <div>
+        <h2>档案管理 · ${meta().label}</h2>
+        <div class="muted">配置档案 = 全量规则的启用状态与权重快照(每张档案都包含全部规则,差别只在开不开)。档案只在「新建任务」时被选用并冻结进任务;与上传规则冲突时人工裁决。</div>
+      </div>
+      <button class="btn" onclick="saveAsProfile()">+ 新增档案</button>
+    </div>
+    <div class="card" style="padding:14px 20px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <b style="font-size:13px">选择档案</b>
+        <select class="form-select" style="min-width:180px" onchange="pickProfileSel(this.value)">
+          ${PROFILES[d].map(x => `<option value="${esc(x.name)}" ${x.name === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        </select>
+        <button class="btn-ghost btn-sm" onclick="renameProfile('${esc(sel)}')">重命名</button>
+        <button class="btn-danger-ghost btn-sm" onclick="deleteProfile('${esc(sel)}')">删除</button>
+      </div>
+    </div>
+    ${p ? `
+    <div class="card">
+      <h3>${esc(p.name)}</h3>
+      <p class="muted-sm" style="margin:6px 0 8px">快照内容(全量):档案包含规则库全部已生效规则,差别只在启用/停用与权重;新建任务选用此档案时按此处冻结进任务</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>规则</th><th style="width:70px">启用</th><th style="width:90px">权重</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="3" class="empty">暂无已生效规则</td></tr>'}</tbody>
+      </table></div>
+    </div>` : ''}`;
+}
+
+function renderRuleList() {
+  const list = rules[state.domain];
+  const act = list.filter(r => r.status === 'active').length;
+  el('page-rules').innerHTML = `
+    <div class="list-head">
+      <div>
+        <h2>${meta().label} · 规则列表</h2>
+        <div class="muted">全量规则 ${list.length} 条(默认规则 ${list.filter(r => r.source === '默认规则').length} + 新增 ${list.filter(r => r.source === '页面新建').length})· 已生效 ${act} · 待审核 ${list.length - act}。已生效规则会在任务「规则审核」阶段与提取规则合并出现。</div>
+      </div>
+      <button class="btn" onclick="gotoWizard()">+ 新增规则</button>
+    </div>
+    <div class="rule-list">${list.map(r => ruleCard(r, state.domain)).join('')}</div>`;
+}
+
+/* =========================================================
+ * 七点五、模板管理(只读):形状/参数槽位/硬软双版本/引用次数
+ * ========================================================= */
+function renderTemplates() {
+  const d = state.domain;
+  const slotKindLabel = { select: '下拉选择', dependentSelect: '联动下拉', number: '数字', time: '时间', text: '文本' };
+  const cards = TEMPLATES.map(t => {
+    const used = rules[d].filter(r => r.template === t.name).length + (TEMPLATE_USAGE[t.id] ? TEMPLATE_USAGE[t.id][d] : 0);
+    return `
+    <div class="card">
+      <h3>${t.icon} ${t.name}</h3>
+      <p class="muted" style="margin:4px 0 10px">${t.tagline}</p>
+      <div class="rule-meta">
+        <span class="chip chip-hard">硬约束版 REQUIRED</span>
+        <span class="chip chip-soft">软约束版 PREFERRED</span>
+        <span class="chip chip-domain">被引用 ${used} 次</span>
+      </div>
+      <div class="slot-box">
+        <b>参数槽位</b>
+        <ul>${t.fields.map(f => `<li><code>${f.key}</code> ${f.label}(${slotKindLabel[f.type] || f.type})</li>`).join('')}</ul>
+      </div>
+      <div class="tpl-example" style="margin-top:10px">示例:${t.example[d]}</div>
+    </div>`;
+  }).join('');
+  el('page-templates').innerHTML = `
+    <div class="list-head">
+      <div>
+        <h2>模板管理 · ${meta().label}</h2>
+        <div class="muted">只读视图:系统当前支持的规则形状、参数槽位与使用情况。模板由规则平台团队版本化维护,业务侧通过「规则管理 → 新增规则」实例化,无需开发排期。</div>
+      </div>
+    </div>
+    ${cards}
+    <div class="card">
+      <p class="muted-sm">
+        边界说明:同一模板提供硬/软两个版本(借鉴 Timefold 的 REQUIRED / PREFERRED),业务只选档、不改语义;
+        模板覆盖不了的全新规则结构,会进入「新模板开发工单」,由规则平台团队评估开发后随版本上架。
+      </p>
+    </div>`;
+}
+
+/* =========================================================
+ * 八、规则管理:新增规则三步向导(沿用旧原型)
+ * ========================================================= */
+function gotoWizard() {
+  state.page = 'wizard';
+  renderApp();
+}
+
+function selectTemplate(id) {
+  const t = getTemplate(id);
+  state.wizard.templateId = id;
+  state.wizard.params = defaultParams(t);
+  renderWizard();
+}
+
+function defaultParams(t) {
+  const p = {};
+  t.fields.forEach(f => {
+    if (f.type === 'select') p[f.key] = (f.options || f.optionsByDomain[state.domain])[0];
+    else if (f.type === 'dependentSelect') {
+      const depField = t.fields.find(x => x.key === f.dependsOn);
+      const firstKey = depField.optionsByDomain[state.domain][0];
+      p[f.key] = f.mapByDomain[state.domain][firstKey][0];
+    }
+    else if (f.type === 'number' || f.type === 'time') p[f.key] = f.default;
+    else p[f.key] = '';
+  });
+  p.population = meta().defaultPop;
+  p.hardness = 'hard';
+  p.weight = 5;
+  return p;
+}
+
+function goStep(n) { state.wizard.step = n; renderWizard(); }
+
+function selectHtml(key, opts, val) {
+  return `<select class="inp" onchange="onSelectParam('${key}', this.value)">` +
+    opts.map(o => `<option value="${esc(o)}" ${o === val ? 'selected' : ''}>${o}</option>`).join('') + `</select>`;
+}
+
+function fieldHtml(f, p) {
+  const val = p[f.key];
+  if (f.type === 'select') return selectHtml(f.key, f.options || f.optionsByDomain[state.domain], val);
+  if (f.type === 'dependentSelect') {
+    const opts = f.mapByDomain[state.domain][p[f.dependsOn]] || [];
+    return selectHtml(f.key, opts, val);
+  }
+  if (f.type === 'number')
+    return `<input class="inp" type="number" min="${f.min != null ? f.min : 0}" value="${val}" oninput="setParam('${f.key}', this.value)">`;
+  if (f.type === 'time')
+    return `<input class="inp" type="time" value="${val}" onchange="setParam('${f.key}', this.value)">`;
+  return `<input class="inp" type="text" placeholder="${f.placeholder || ''}" value="${esc(val)}" oninput="setParam('${f.key}', this.value)">`;
+}
+
+function onSelectParam(key, value) {
+  state.wizard.params[key] = value;
+  const t = getTemplate(state.wizard.templateId);
+  const dep = t.fields.find(f => f.type === 'dependentSelect' && f.dependsOn === key);
+  if (dep) {
+    state.wizard.params[dep.key] = dep.mapByDomain[state.domain][value][0];
+    renderWizard();
+    return;
+  }
+  updateLivePreview();
+}
+
+function setParam(key, value) { state.wizard.params[key] = value; updateLivePreview(); }
+function setHardness(h) { state.wizard.params.hardness = h; renderWizard(); }
+function setWeight(v) {
+  state.wizard.params.weight = v;
+  const wv = el('weightVal');
+  if (wv) wv.textContent = v;
+}
+
+function currentSentence() {
+  const t = getTemplate(state.wizard.templateId);
+  const p = state.wizard.params;
+  const core = t.describe(p);
+  return (p.population && p.population !== meta().defaultPop) ? `${p.population}:${core}` : core;
+}
+
+function updateLivePreview() {
+  const lp = el('liveSentence');
+  if (lp) lp.innerHTML = `<b>${esc(currentSentence())}</b>`;
+}
+
+function stepTemplates() {
+  const cards = TEMPLATES.map(t => `
+    <div class="tpl-card ${state.wizard.templateId === t.id ? 'tpl-selected' : ''}" onclick="selectTemplate('${t.id}')">
+      <div class="tpl-icon">${t.icon}</div>
+      <div class="tpl-name">${t.name}</div>
+      <div class="tpl-tagline">${t.tagline}</div>
+      <div class="tpl-example">示例:${t.example[state.domain]}</div>
+    </div>`).join('');
+  return `
+    <h3>第一步:选择规则模板</h3>
+    <p class="muted">模板即规则的「种类」。选中模板后按模板填参数即可生成新规则,无需开发排期。</p>
+    <div class="tpl-grid">${cards}</div>
+    <div class="fine-print">※ 找不到合适的模板?模板覆盖不了的全新规则结构,会进入「新模板开发工单」,由规则平台团队评估开发后上线。</div>
+    <div class="wizard-actions">
+      <span></span>
+      <button class="btn" ${state.wizard.templateId ? '' : 'disabled'} onclick="goStep(2)">下一步:填写参数</button>
+    </div>`;
+}
+
+function stepParams() {
+  const t = getTemplate(state.wizard.templateId);
+  const p = state.wizard.params;
+  const rows = t.fields.map(f => `<div class="form-row"><label>${f.label}</label>${fieldHtml(f, p)}</div>`).join('');
+  return `
+    <h3>第二步:填写参数 · ${t.name}</h3>
+    <p class="muted">${t.tagline}</p>
+    <div class="form-grid">
+      ${rows}
+      <div class="form-row"><label>适用人群</label>${selectHtml('population', meta().populations, p.population)}</div>
+      <div class="form-row span2"><label>约束类型</label>
+        <div class="radio-row">
+          <label class="radio"><input type="radio" name="hardness" ${p.hardness === 'hard' ? 'checked' : ''} onchange="setHardness('hard')">
+            硬约束 <span class="muted-sm">必须满足,违反则方案不可行</span></label>
+          <label class="radio"><input type="radio" name="hardness" ${p.hardness === 'soft' ? 'checked' : ''} onchange="setHardness('soft')">
+            软约束 <span class="muted-sm">尽量满足,按权重参与权衡</span></label>
+        </div>
+      </div>
+      <div class="form-row span2"><label>权重 <span class="muted-sm">(仅软约束生效,1–10)</span></label>
+        <div class="slider-row">
+          <input type="range" min="1" max="10" value="${p.weight}" ${p.hardness === 'hard' ? 'disabled' : ''} oninput="setWeight(this.value)">
+          <span class="weight-val" id="weightVal">${p.hardness === 'hard' ? '—' : p.weight}</span>
+        </div>
+      </div>
+      <div class="form-row span2">
+        <div class="live-preview">实时预览:<span id="liveSentence"><b>${esc(currentSentence())}</b></span></div>
+      </div>
+    </div>
+    <div class="wizard-actions">
+      <button class="btn-ghost" onclick="goStep(1)">上一步</button>
+      <button class="btn" onclick="goStep(3)">下一步:预览确认</button>
+    </div>`;
+}
+
+function stepPreview() {
+  const t = getTemplate(state.wizard.templateId);
+  const p = state.wizard.params;
+  return `
+    <h3>第三步:预览确认</h3>
+    <p class="muted">系统已将所填参数拼成自然语言描述,请确认业务语义无误后提交审核。</p>
+    <div class="preview-box">
+      <div class="preview-label">规则描述(提交审核后以此为准)</div>
+      <div class="preview-sentence">${esc(currentSentence())}</div>
+      <div class="rule-meta">
+        <span class="chip chip-domain">${meta().label}</span>
+        <span class="chip chip-src-page">页面新建</span>
+        ${p.hardness === 'hard' ? '<span class="chip chip-hard">硬约束</span>' : `<span class="chip chip-soft">软约束 · 权重 ${p.weight}</span>`}
+        <span class="chip chip-pop">适用:${esc(p.population)}</span>
+      </div>
+      <div class="rule-sub">模板:${t.name} · 提交后进入审核队列,审核通过后才会参与求解</div>
+    </div>
+    <div class="wizard-actions">
+      <button class="btn-ghost" onclick="goStep(2)">上一步</button>
+      <button class="btn" onclick="submitRule()">提交审核</button>
+    </div>`;
+}
+
+function renderWizard() {
+  const w = state.wizard;
+  const names = ['选择模板', '填写参数', '预览确认'];
+  const indicator = `<div class="wz-steps">` + names.map((s, i) => {
+    const n = i + 1;
+    const cls = n < w.step ? 'wz-step done' : (n === w.step ? 'wz-step active' : 'wz-step');
+    return `<div class="${cls}"><span class="dot">${n < w.step ? '✓' : n}</span><span>${s}</span></div>` +
+           (i < 2 ? '<div class="wz-line"></div>' : '');
+  }).join('') + `</div>`;
+  const body = w.step === 1 ? stepTemplates() : (w.step === 2 ? stepParams() : stepPreview());
+  el('page-wizard').innerHTML = `<div class="card wizard-card">${indicator}<div>${body}</div></div>`;
+}
+
+function submitRule() {
+  const w = state.wizard;
+  const t = getTemplate(w.templateId);
+  const p = w.params;
+  rules[state.domain].unshift({
+    id: 'r' + Date.now(),
+    desc: currentSentence(),
+    source: '页面新建',
+    hardness: p.hardness,
+    weight: p.hardness === 'soft' ? p.weight : null,
+    population: p.population,
+    status: 'pending',
+    template: t.name,
+    time: '刚刚提交',
+    history: [{ time: '刚刚', user: state.user.email, change: '提交审核,等待处理' }]
+  });
+  state.wizard = { step: 1, templateId: null, params: null };
+  toast('已提交审核,请在「审核中心」处理');
+  goto('review');
+}
+
+/* =========================================================
+ * 九、审核中心(对应旧原型审核中心)
+ * ========================================================= */
+function renderReview() {
+  const list = pendingAll();
+  const rechecks = recheckPending();
+  const trialBox = r => r._trial
+    ? `<div class="trial-box">试算结果(模拟):小样本 ${r._trial.sample} 条 · 通过 ${r._trial.pass} · 冲突 ${r._trial.conflict}${r._trial.conflict ? ' · 建议调低权重或检查例外条件' : ' · 可安全生效'}</div>`
+    : '';
+  const pendBody = list.length === 0
+    ? `<div class="card"><div class="empty">暂无待审核规则<br><span class="muted-sm">通过「新增规则」向导提交的规则会出现在这里</span></div></div>`
+    : `<div class="review-list">` + list.map(({ d, r }) => `
+      <div class="card rule-card">
+        <div class="rule-main">
+          <div class="rule-desc">${esc(r.desc)}</div>
+          <div class="rule-meta">
+            <span class="chip chip-domain">${DOMAIN_META[d].label}</span>
+            ${srcChip(r)}${hardChip(r)}
+            <span class="chip chip-pop">适用:${esc(r.population)}</span>
+          </div>
+          <div class="rule-sub">模板:${r.template} · ${r.time} · 建议先试算再审核</div>
+          ${trialBox(r)}
+        </div>
+        <div class="review-actions">
+          <button class="btn-ghost btn-sm" onclick="trialRun('${d}','${r.id}')">试算</button>
+          <button class="btn btn-sm" onclick="approve('${d}','${r.id}')">通过</button>
+          <button class="btn-danger-ghost" onclick="rejectRule('${d}','${r.id}')">退回修改</button>
+        </div>
+      </div>`).join('') + `</div>`;
+  const recheckBody = rechecks.length === 0
+    ? ''
+    : `<h3 style="margin:6px 0 10px">待双人复核(${rechecks.length})</h3>
+    <div class="review-list">` + rechecks.map(({ d, r }) => `
+      <div class="card rule-card">
+        <div class="rule-main">
+          <div class="rule-desc">${esc(r.desc)}</div>
+          <div class="rule-meta">
+            <span class="chip chip-domain">${DOMAIN_META[d].label}</span>
+            ${srcChip(r)}${hardChip(r)}
+            <span class="chip chip-recheck-wait">待复核</span>
+          </div>
+          <div class="rule-sub">一审:${esc(r.reviewedBy || '—')} · 治理要求:需第二名审核人复核确认(maker-checker)</div>
+        </div>
+        <div class="review-actions">
+          <button class="btn btn-success btn-sm" onclick="confirmRecheck('${d}','${r.id}')">复核确认</button>
+        </div>
+      </div>`).join('') + `</div>`;
+  el('page-review').innerHTML = `
+    <div class="list-head">
+      <div>
+        <h2>审核中心</h2>
+        <div class="muted">待审核 ${list.length} 条 · 待双人复核 ${rechecks.length} 条 · 一审通过标记「待复核」(不直接生效),第二名审核人复核确认后标记「已复核」并生效</div>
+      </div>
+    </div>
+    ${pendBody}
+    ${recheckBody}`;
+}
+
+/* 试算:保存前用小样本预跑该规则(第一版为模拟;真实求解器小样本试算列入 P1) */
+function trialRun(d, id) {
+  const r = rules[d].find(x => x.id === id);
+  if (!r) return;
+  const conflict = r.hardness === 'hard' ? 2 : 1;
+  r._trial = { sample: 20, pass: 20 - conflict, conflict };
+  pushHistory(r, `试算:样本 20 · 通过 ${20 - conflict} · 冲突 ${conflict}`);
+  toast('试算完成:结果已显示在卡片上');
+  renderApp();
+}
+
+function approve(d, id) {
+  const r = rules[d].find(x => x.id === id);
+  if (!r) return;
+  // maker-checker:一审通过不直接生效,保持「待审核」状态,复核确认后才生效
+  r.recheck = 'pending';
+  r.reviewedBy = state.user ? state.user.email : '—';
+  pushHistory(r, `一审通过(${r.reviewedBy}),进入「待复核」`);
+  toast('已通过:进入「待双人复核」,复核确认后标记「已复核」');
+  renderApp();
+}
+
+/* 双人复核确认(maker-checker):第二名审核人确认后正式生效 */
+function confirmRecheck(d, id) {
+  const r = rules[d].find(x => x.id === id);
+  if (!r) return;
+  r.recheck = 'done';
+  r.status = 'active';   // 复核确认后才生效:进入任务规则合并与档案快照
+  pushHistory(r, `双人复核完成(${state.user ? state.user.email : '—'}),标记「已复核」,规则生效`);
+  toast('复核确认完成:规则标记「已复核」并生效');
+  renderApp();
+}
+
+function rejectRule(d, id) {
+  rules[d] = rules[d].filter(x => x.id !== id);
+  toast('已退回修改,提交人调整后可重新提交');
+  renderApp();
+}
+
+/* =========================================================
+ * 十、用户管理(对应 renderAdmin:激活/停用/授权管理员)
+ * ========================================================= */
+function renderAdmin() {
+  const stBadge = s => s === 'active' ? '<span class="badge-st badge-done">已激活</span>'
+    : s === 'pending' ? '<span class="badge-st badge-waiting">待激活</span>'
+    : '<span class="badge-st badge-failed">已停用</span>';
+  const rows = USERS.map(u => {
+    const me = state.user && state.user.sub === u.sub;
+    const prot = u.defaultAdmin;
+    const acts = [];
+    if (u.status !== 'active') acts.push(`<button class="btn btn-sm" onclick="adminAct('${u.sub}','activate')">激活</button>`);
+    if (u.status === 'active' && !prot && !me) acts.push(`<button class="btn-danger-ghost btn-sm" onclick="adminAct('${u.sub}','disable')">停用</button>`);
+    if (u.role !== 'admin' && u.status === 'active') acts.push(`<button class="btn-ghost btn-sm" onclick="adminAct('${u.sub}','grant')">设为管理员</button>`);
+    if (u.role === 'admin' && !prot && !me) acts.push(`<button class="btn-ghost btn-sm" onclick="adminAct('${u.sub}','revoke')">取消管理员</button>`);
+    return `<tr>
+      <td>${esc(u.email)}${prot ? ' <span class="chip chip-domain">默认管理员</span>' : ''}${me ? ' <span class="chip chip-src-page">当前登录</span>' : ''}</td>
+      <td>${stBadge(u.status)}</td>
+      <td>${u.role === 'admin' ? '管理员' : '用户'}</td>
+      <td>${esc(u.created)}</td>
+      <td style="white-space:nowrap">${acts.join(' ') || '<span class="muted-sm">—</span>'}</td>
+    </tr>`;
+  }).join('');
+  el('page-admin').innerHTML = `
+    <div class="card">
+      <h2>用户管理</h2>
+      <p class="muted" style="margin-bottom:14px">新注册用户必须经管理员激活后才能使用系统;管理员也可以授权其他用户成为管理员。默认管理员不能被停用或取消权限。</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>邮箱</th><th>状态</th><th>角色</th><th>注册时间</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+    </div>`;
+}
+
+function adminAct(sub, action) {
+  const u = USERS.find(x => x.sub === sub);
+  if (!u) return;
+  if (action === 'activate') u.status = 'active';
+  else if (action === 'disable') u.status = 'disabled';
+  else if (action === 'grant') u.role = 'admin';
+  else if (action === 'revoke') u.role = 'user';
+  toast({ activate: '已激活', disable: '已停用', grant: '已设为管理员', revoke: '已取消管理员' }[action]);
+  renderApp();
+}
+
+/* =========================================================
+ * 十一、页面居中模态框(替代浏览器原生 confirm/prompt)
+ * ========================================================= */
+function openModal({ title, body, buttons }) {
+  state._modalButtons = buttons;
+  el('modalRoot').innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal-card">
+        <div class="modal-title">${title}</div>
+        <div class="modal-body">${body}</div>
+        <div class="modal-btns">${buttons.map((b, i) =>
+          `<button class="${b.primary ? 'btn' : (b.danger ? 'btn-danger-ghost' : 'btn-ghost')}" onclick="modalAction(${i})">${b.label}</button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+function modalAction(i) { state._modalButtons[i].onClick(); }
+function closeModal() { el('modalRoot').innerHTML = ''; }
+
+/* 确认框:message 支持换行;danger=true 时主按钮为红色 */
+function uiConfirm({ title, message, okLabel = '确定', danger = false, onOk }) {
+  openModal({
+    title,
+    body: esc(message).replace(/\n/g, '<br>'),
+    buttons: [
+      { label: '取消', onClick: closeModal },
+      { label: okLabel, danger, primary: !danger, onClick: () => { closeModal(); onOk(); } }
+    ]
+  });
+}
+
+/* 表单弹窗:fields = [{ key, label, value, type, placeholder }],onOk 收到 { key: value } */
+function uiForm({ title, fields, okLabel = '保存', onOk }) {
+  const fid = 'modalForm';
+  openModal({
+    title,
+    body: `<form id="${fid}" onsubmit="return false">${fields.map(f => `
+      <div class="modal-field"><label>${esc(f.label)}</label>
+        <input class="modal-input" data-field="${f.key}" type="${f.type || 'text'}"
+          value="${f.value != null ? esc(String(f.value)) : ''}" placeholder="${f.placeholder || ''}">
+      </div>`).join('')}</form>`,
+    buttons: [
+      { label: '取消', onClick: closeModal },
+      { label: okLabel, primary: true, onClick: () => {
+        const vals = {};
+        document.querySelectorAll(`#${fid} [data-field]`).forEach(i => { vals[i.dataset.field] = i.value; });
+        closeModal();
+        onOk(vals);
+      } }
+    ]
+  });
+}
+
+/* =========================================================
+ * 十二、入口:默认展示登录页
+ * ========================================================= */
+renderAuth('login');
+</script>
+</body>
+</html>
