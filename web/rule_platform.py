@@ -28,6 +28,7 @@ from flask import (
 
 from pipeline.constraint_schema import ConstraintParamError, normalize_constraint_params
 from pipeline.constraints import ConstraintIR
+from pipeline.domains import get_active_pack
 from pipeline.resources import Resource, ResourceSet
 from pipeline.rule_store import (
     JsonFileRuleStore,
@@ -47,8 +48,9 @@ from pipeline.rule_templates import (
 
 rule_platform_bp = Blueprint("rule_platform", __name__)
 
-# 适用人群下拉选项(原型按领域切换,本期仅航班域)。
-POPULATIONS = ("全员", "国际航班乘客", "国内航班乘客", "家庭旅客", "职级 M5+ 乘客")
+# 适用人群下拉选项(原型按领域切换):事实源在领域包 populations,
+# 按部署默认领域在导入期绑定(本期仅航班域)。
+POPULATIONS = get_active_pack().populations
 
 # 模板失效等冻结层渲染错误:任务审核页以此集合捕获并横幅提示,绝不静默丢弃。
 FREEZE_ERRORS = (

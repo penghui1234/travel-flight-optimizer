@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .constraint_schema import CONSTRAINT_TYPES, ConstraintParamError, normalize_constraint_params
+from .domains import get_active_pack as _get_active_pack
 
 # 模板引擎自身版本;模板失效防护依赖 template_id + template_version 双定位。
 TEMPLATE_ENGINE_VERSION = 1
@@ -29,15 +30,13 @@ TEMPLATE_ENGINE_VERSION = 1
 # 槽位类型
 _SLOT_TYPES = {"number", "integer", "string", "boolean", "time", "string_list", "map_string_list"}
 
-_CABINS = ("F", "C", "Y")
-_DIRECTIONS = ("去程", "回程")
-_GROUP_BY_CITY = ("属地城市", "城市群")
-_PREFER_MODES = ("口岸城市=属地城市", "同属地城市尽量同航班")
-_DEFAULT_CABIN_MAPPING = {
-    "头等舱": ["F", "C", "Y"],
-    "商务舱": ["C", "Y"],
-    "经济舱": ["Y"],
-}
+# 槽位取值域是领域特异内容,事实源在领域包(pipeline/domains/flight.py 的
+# slot_domains);此处按部署默认领域在导入期绑定(一个部署实例一个默认领域)。
+_SLOT_DOMAINS = _get_active_pack().slot_domains
+_CABINS = _SLOT_DOMAINS["cabins"]
+_DIRECTIONS = _SLOT_DOMAINS["directions"]
+_PREFER_MODES = _SLOT_DOMAINS["prefer_modes"]
+_DEFAULT_CABIN_MAPPING = _SLOT_DOMAINS["cabin_mapping"]
 
 
 class TemplateNotFoundError(KeyError):
