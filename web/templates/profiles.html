@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.list-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }
+.list-head h2 { font-size: 1.1rem; }
+.muted { color: #64748b; font-size: 0.82rem; margin-top: 4px; }
+.muted-sm { color: #94a3b8; font-size: 0.76rem; }
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+thead th { background: #f1f5f9; padding: 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
+tbody td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+tbody tr:hover { background: #f8fafc; }
+.form-select { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.86rem; min-width: 180px; }
+.cell-inp { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.84rem; width: 70px; }
+.empty { text-align: center; color: #94a3b8; padding: 30px 0; }
+{% endblock %}
+{% block content %}
+<div class="list-head">
+  <div>
+    <h2>档案管理</h2>
+    <div class="muted">配置档案 = 全量规则的启用状态与权重快照(每张档案都包含全部规则,差别只在开不开)。
+      档案只在「新建任务」时被选用并冻结进任务;与上传规则冲突时人工裁决。</div>
+  </div>
+  <button type="button" class="btn btn-primary" onclick="openCreate()">+ 新增档案</button>
+</div>
+
+<div class="card" style="padding:14px 20px">
+  <form method="get" action="/profiles" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <b style="font-size:0.84rem">选择档案</b>
+    <select class="form-select" name="name" onchange="this.form.submit()">
+      {% for p in profiles %}
+      <option value="{{ p.name }}" {% if p.name == selected %}selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+    {% if selected %}
+    <button type="button" class="btn btn-ghost btn-sm" onclick='openRename({{ selected | tojson }})'>重命名</button>
+    <button type="button" class="btn btn-danger-ghost btn-sm" onclick='confirmDelete({{ selected | tojson }})'>删除</button>
+    {% endif %}
+  </form>
+</div>
+
+{% if not profiles %}
+<div class="card"><div class="empty">暂无档案<br>
+  <span class="muted-sm">点击「+ 新增档案」把当前规则库已生效规则快照为一套启停/权重配置</span></div></div>
+{% elif selected %}
+<div class="card">
+  <h2>{{ selected }}</h2>
+  <p class="muted-sm" style="margin:6px 0 8px">快照内容(全量):档案包含规则库全部已生效规则,差别只在启用/停用与权重;
+    新建任务选用此档案时按此处冻结进任务。不支持移除条目,只能停用;删除规则时同步从所有档案移除。</p>
+  <form method="post" action="/profiles/{{ selected | urlencode }}/overrides">
+    <div class="table-wrap"><table>
+      <thead><tr><th>规则</th><th style="width:70px">启用</th><th style="width:110px">权重</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.rule.desc }}
+            <span class="muted-sm">({{ '硬约束' if row.rule.kind == 'hard' else '软约束 · 规则库权重 ' ~ row.rule.weight }})</span></td>
+          <td style="text-align:center">
+            <input type="checkbox" name="enabled_{{ row.rule.rule_id }}" value="1"
+                   title="该规则在此档案中是否启用" {% if row.enabled %}checked{% endif %}>
+          </td>
+          <td>
+            <input class="cell-inp" type="number" min="0" max="1000" name="weight_{{ row.rule.rule_id }}"
+                   value="{{ row.weight if row.weight is not none else '' }}" placeholder="跟随规则库"
+                   title="软约束权重(硬约束留空)" {% if row.rule.kind == 'hard' %}disabled{% endif %}>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" class="empty">暂无已生效规则</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% if rows %}
+    <div style="margin-top:14px;display:flex;gap:10px">
+      <button class="btn btn-success" type="submit">保存快照</button>
+    </div>
+    {% endif %}
+  </form>
+</div>
+{% endif %}
+
+<form id="createForm" method="post" action="/profiles/create" style="display:none"></form>
+<form id="renameForm" method="post" style="display:none"></form>
+<form id="deleteForm" method="post" style="display:none"></form>
+
+<script>
+function bindModalInputs(formId) {
+  document.querySelectorAll('#modalRoot .modal-input').forEach(function (inp) {
+    inp.setAttribute('form', formId);
+  });
+}
+/* 新增档案:按缺省语义快照全部已生效规则(启用 + 规则库权重) */
+function openCreate() {
+  openModal(
+    '<div class="modal-title">新增配置档案</div>' +
+    '<div class="modal-body">' +
+    '<div class="modal-field"><label>档案名称</label>' +
+    '<input class="modal-input" name="name" placeholder="如「春运保障档」"></div>' +
+    '<div class="muted-sm">新档案包含规则库全部已生效规则,按「启用 + 规则库权重」计</div></div>' +
+    '<div class="modal-btns">' +
+    '<button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>' +
+    '<button type="button" class="btn btn-primary" onclick="closeModal();document.getElementById(\'createForm\').submit()">保存档案</button>' +
+    '</div>'
+  );
+  bindModalInputs('createForm');
+}
+/* 重命名:只改名称,快照内容不变 */
+function openRename(name) {
+  document.getElementById('renameForm').action = '/profiles/' + encodeURIComponent(name) + '/rename';
+  openModal(
+    '<div class="modal-title">重命名档案「' + name + '」</div>' +
+    '<div class="modal-body">' +
+    '<div class="modal-field"><label>新名称</label>' +
+    '<input class="modal-input" name="name" value="' + name.replace(/"/g, '&quot;') + '"></div></div>' +
+    '<div class="modal-btns">' +
+    '<button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>' +
+    '<button type="button" class="btn btn-primary" onclick="closeModal();document.getElementById(\'renameForm\').submit()">重命名</button>' +
+    '</div>'
+  );
+  bindModalInputs('renameForm');
+}
+/* 删除档案:只移除这套启停/权重快照,不影响规则库 */
+function confirmDelete(name) {
+  document.getElementById('deleteForm').action = '/profiles/' + encodeURIComponent(name) + '/delete';
+  uiConfirm({
+    title: '删除配置档案', danger: true, okLabel: '删除', formId: 'deleteForm',
+    message: '确定删除档案「' + name + '」吗?\n删除只移除这套启停/权重快照,不影响规则库中的规则本身。'
+  });
+}
+</script>
+{% endblock %}

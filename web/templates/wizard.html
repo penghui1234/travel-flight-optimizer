@@ -1,0 +1,313 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.wizard-card { max-width: 860px; margin: 0 auto; }
+.wz-steps { display: flex; align-items: center; margin-bottom: 22px; }
+.wz-step { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #94a3b8; }
+.wz-step .dot { width: 24px; height: 24px; border-radius: 50%; background: #e2e8f0; color: #64748b;
+                display: inline-flex; align-items: center; justify-content: center; font-size: 0.76rem; font-weight: 600; }
+.wz-step.active { color: #1d4ed8; font-weight: 600; }
+.wz-step.active .dot { background: #2563eb; color: #fff; }
+.wz-step.done { color: #166534; }
+.wz-step.done .dot { background: #dcfce7; color: #166534; }
+.wz-line { flex: 1; height: 1px; background: #e2e8f0; margin: 0 12px; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin: 14px 0; }
+.tpl-card { border: 2px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; cursor: pointer; }
+.tpl-card:hover { border-color: #93c5fd; }
+.tpl-card.tpl-selected { border-color: #2563eb; background: #eff6ff; }
+.tpl-name { font-size: 0.94rem; font-weight: 600; }
+.tpl-tagline { font-size: 0.78rem; color: #64748b; margin-top: 4px; }
+.fine-print { font-size: 0.76rem; color: #94a3b8; margin-top: 8px; }
+.wizard-actions { display: flex; justify-content: space-between; margin-top: 20px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; margin-top: 14px; }
+.form-row { display: flex; flex-direction: column; gap: 4px; }
+.form-row.span2 { grid-column: span 2; }
+.form-row label { font-size: 0.8rem; color: #64748b; }
+.inp { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.88rem; font-family: inherit; width: 100%; }
+.radio-row { display: flex; gap: 22px; }
+.radio { display: flex; align-items: baseline; gap: 6px; font-size: 0.88rem; }
+.muted { color: #64748b; font-size: 0.82rem; }
+.muted-sm { color: #94a3b8; font-size: 0.76rem; }
+.live-preview { background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 8px;
+                padding: 10px 14px; font-size: 0.86rem; color: #0c4a6e; }
+.preview-box { border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-top: 14px; }
+.preview-label { font-size: 0.76rem; color: #94a3b8; margin-bottom: 6px; }
+.preview-sentence { font-size: 1.02rem; font-weight: 600; margin-bottom: 10px; }
+.chip { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 0.72rem; font-weight: 500; margin-right: 6px; }
+.chip-hard { background: #fee2e2; color: #991b1b; }
+.chip-soft { background: #dcfce7; color: #166534; }
+.chip-src-page { background: #ede9fe; color: #5b21b6; }
+.chip-pop { background: #f1f5f9; color: #475569; }
+.form-err { color: #b91c1c; font-size: 0.78rem; margin-top: 6px; }
+{% endblock %}
+{% block content %}
+<div class="card wizard-card">
+  <div class="wz-steps" id="wzSteps"></div>
+
+  <div id="step1">
+    <h3 style="font-size:0.98rem">第一步:选择规则模板</h3>
+    <p class="muted">模板即规则的「种类」。选中模板后按模板填参数即可生成新规则,无需开发排期。</p>
+    <div class="tpl-grid" id="tplGrid"></div>
+    <div class="fine-print">※ 找不到合适的模板?模板覆盖不了的全新规则结构,会进入「新模板开发工单」,由规则平台团队评估开发后上线。</div>
+    <div class="wizard-actions">
+      <span></span>
+      <button type="button" class="btn btn-primary" id="toStep2" disabled onclick="goStep(2)">下一步:填写参数</button>
+    </div>
+  </div>
+
+  <div id="step2" hidden>
+    <h3 style="font-size:0.98rem">第二步:填写参数 · <span id="tplName"></span></h3>
+    <p class="muted" id="tplDesc"></p>
+    <div class="form-grid" id="paramGrid"></div>
+    <div class="wizard-actions">
+      <button type="button" class="btn btn-ghost" onclick="goStep(1)">上一步</button>
+      <button type="button" class="btn btn-primary" onclick="goStep(3)">下一步:预览确认</button>
+    </div>
+  </div>
+
+  <div id="step3" hidden>
+    <h3 style="font-size:0.98rem">第三步:预览确认</h3>
+    <p class="muted">系统已将所填参数拼成自然语言描述,请确认业务语义无误后提交审核。</p>
+    <div class="preview-box">
+      <div class="preview-label">规则描述(提交审核后以此为准)</div>
+      <div class="preview-sentence" id="finalSentence"></div>
+      <div id="finalChips"></div>
+      <div class="muted-sm" style="margin-top:8px">模板:<span id="finalTpl"></span> · 提交后进入审核队列,审核通过后才会参与求解</div>
+    </div>
+    <div class="wizard-actions">
+      <button type="button" class="btn btn-ghost" onclick="goStep(2)">上一步</button>
+      <button type="button" class="btn btn-primary" onclick="submitRule()">提交审核</button>
+    </div>
+  </div>
+</div>
+
+<form id="submitForm" method="post" action="/rules/wizard/submit" style="display:none">
+  <input type="hidden" name="template_id" id="fTemplateId">
+  <input type="hidden" name="slot_values" id="fSlotValues">
+  <input type="hidden" name="kind" id="fKind">
+  <input type="hidden" name="weight" id="fWeight">
+  <input type="hidden" name="population" id="fPopulation">
+</form>
+
+<script>
+const TEMPLATES = {{ templates | tojson }};
+const POPULATIONS = {{ populations | tojson }};
+const state = { step: 1, templateId: null, params: {} };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function getTemplate(id) { return TEMPLATES.find(function (t) { return t.template_id === id; }); }
+
+/* ── 步骤指示条 ── */
+function renderSteps() {
+  const names = ['选择模板', '填写参数', '预览确认'];
+  document.getElementById('wzSteps').innerHTML = names.map(function (s, i) {
+    const n = i + 1;
+    const cls = n < state.step ? 'wz-step done' : (n === state.step ? 'wz-step active' : 'wz-step');
+    const dot = n < state.step ? '✓' : n;
+    return '<div class="' + cls + '"><span class="dot">' + dot + '</span><span>' + s + '</span></div>' +
+           (i < 2 ? '<div class="wz-line"></div>' : '');
+  }).join('');
+}
+
+/* ── 第一步:模板卡片 ── */
+function renderTplGrid() {
+  document.getElementById('tplGrid').innerHTML = TEMPLATES.map(function (t) {
+    return '<div class="tpl-card' + (state.templateId === t.template_id ? ' tpl-selected' : '') +
+           '" onclick="selectTemplate(\'' + t.template_id + '\')">' +
+           '<div class="tpl-name">' + esc(t.name) + '</div>' +
+           '<div class="tpl-tagline">' + esc(t.description) + '</div></div>';
+  }).join('');
+  document.getElementById('toStep2').disabled = !state.templateId;
+}
+function selectTemplate(id) {
+  if (state.templateId !== id) {
+    state.templateId = id;
+    const t = getTemplate(id);
+    state.params = {};
+    t.slots.forEach(function (s) { if (s.default != null) state.params[s.key] = s.default; });
+    state.params.population = POPULATIONS[0];
+    state.params.hardness = 'hard';
+    state.params.weight = 80;
+  }
+  renderTplGrid();
+}
+
+/* ── 第二步:按槽位契约动态生成表单 ── */
+function slotInput(s) {
+  const val = state.params[s.key];
+  if (s.choices) {
+    return '<select class="inp" data-slot="' + s.key + '">' +
+      s.choices.map(function (o) {
+        return '<option value="' + esc(o) + '"' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>';
+      }).join('') + '</select>';
+  }
+  if (s.slot_type === 'boolean') {
+    const cur = val == null ? '' : String(val);
+    return '<select class="inp" data-slot="' + s.key + '">' +
+      ['true', 'false'].map(function (o) {
+        return '<option value="' + o + '"' + (o === cur ? ' selected' : '') + '>' + (o === 'true' ? '是' : '否') + '</option>';
+      }).join('') + '</select>';
+  }
+  if (s.slot_type === 'number' || s.slot_type === 'integer') {
+    const step = s.slot_type === 'integer' ? '1' : 'any';
+    return '<input class="inp" type="number" step="' + step + '" data-slot="' + s.key + '"' +
+      (s.minimum != null ? ' min="' + s.minimum + '"' : '') +
+      (s.maximum != null ? ' max="' + s.maximum + '"' : '') +
+      ' value="' + (val != null ? val : '') + '">';
+  }
+  if (s.slot_type === 'time') {
+    return '<input class="inp" type="time" data-slot="' + s.key + '" value="' + (val || '') + '">';
+  }
+  if (s.slot_type === 'string_list') {
+    return '<input class="inp" type="text" data-slot="' + s.key + '" data-list="1" placeholder="逗号分隔,如:上海,北京" value="' +
+      esc((val || []).join ? val.join(',') : '') + '">';
+  }
+  if (s.slot_type === 'map_string_list') {
+    return '<textarea class="inp" rows="3" data-slot="' + s.key + '" data-map="1" placeholder=\'JSON,如 {"经济舱":["Y"]}\'>' +
+      esc(val ? JSON.stringify(val) : '') + '</textarea>';
+  }
+  return '<input class="inp" type="text" data-slot="' + s.key + '" value="' + esc(val || '') + '">';
+}
+
+function renderParams() {
+  const t = getTemplate(state.templateId);
+  document.getElementById('tplName').textContent = t.name;
+  document.getElementById('tplDesc').textContent = t.description;
+  const rows = t.slots.map(function (s) {
+    return '<div class="form-row"><label>' + esc(s.label) + (s.required ? '' : ' <span class="muted-sm">(可选)</span>') +
+      '</label>' + slotInput(s) + '</div>';
+  });
+  rows.push(
+    '<div class="form-row"><label>适用人群</label><select class="inp" id="pPopulation">' +
+    POPULATIONS.map(function (o) {
+      return '<option value="' + esc(o) + '"' + (o === state.params.population ? ' selected' : '') + '>' + esc(o) + '</option>';
+    }).join('') + '</select></div>'
+  );
+  rows.push(
+    '<div class="form-row"><label>约束类型</label><div class="radio-row">' +
+    '<label class="radio"><input type="radio" name="hardness" value="hard"' +
+    (state.params.hardness === 'hard' ? ' checked' : '') + '> 硬约束 <span class="muted-sm">必须满足,违反则方案不可行</span></label>' +
+    '<label class="radio"><input type="radio" name="hardness" value="soft"' +
+    (state.params.hardness === 'soft' ? ' checked' : '') + '> 软约束 <span class="muted-sm">尽量满足,按权重参与权衡</span></label>' +
+    '</div></div>'
+  );
+  rows.push(
+    '<div class="form-row"><label>权重 <span class="muted-sm">(仅软约束生效)</span></label>' +
+    '<input class="inp" type="number" id="pWeight" min="0" max="1000" value="' + state.params.weight + '"' +
+    (state.params.hardness === 'hard' ? ' disabled' : '') + '></div>'
+  );
+  rows.push(
+    '<div class="form-row span2"><div class="live-preview">实时预览:<b id="liveSentence">…</b>' +
+    '<div class="form-err" id="liveErr"></div></div></div>'
+  );
+  const grid = document.getElementById('paramGrid');
+  grid.innerHTML = rows.join('');
+  grid.oninput = onParamChange;
+  grid.onchange = onParamChange;
+}
+
+function collectSlots() {
+  const t = getTemplate(state.templateId);
+  const values = {};
+  document.querySelectorAll('#paramGrid [data-slot]').forEach(function (el) {
+    const s = t.slots.find(function (x) { return x.key === el.dataset.slot; });
+    let v = el.value;
+    if (el.dataset.list) {
+      v = v.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      if (!v.length) return;
+    } else if (el.dataset.map) {
+      if (!v.trim()) return;
+      try { v = JSON.parse(v); } catch (e) { v = undefined; }
+      if (v === undefined) return;
+    } else if (s.slot_type === 'number') {
+      if (v === '') return;
+      v = Number(v);
+    } else if (s.slot_type === 'integer') {
+      if (v === '') return;
+      v = parseInt(v, 10);
+    } else if (s.slot_type === 'boolean') {
+      v = v === 'true';
+    } else if (v === '') {
+      return;
+    }
+    values[s.key] = v;
+  });
+  return values;
+}
+
+let previewTimer = null;
+function onParamChange() {
+  const hard = document.querySelector('input[name="hardness"]:checked');
+  state.params.hardness = hard ? hard.value : 'hard';
+  state.params.population = document.getElementById('pPopulation').value;
+  document.getElementById('pWeight').disabled = state.params.hardness === 'hard';
+  state.params.weight = document.getElementById('pWeight').value;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(updatePreview, 250);
+}
+
+function updatePreview() {
+  fetch('/rules/wizard/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template_id: state.templateId, slot_values: collectSlots() })
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    document.getElementById('liveErr').textContent = '';
+    if (data.error) {
+      document.getElementById('liveSentence').textContent = '…';
+      document.getElementById('liveErr').textContent = data.error;
+    } else {
+      document.getElementById('liveSentence').textContent = data.sentence;
+    }
+  }).catch(function () {
+    document.getElementById('liveSentence').textContent = '…';
+  });
+}
+
+/* ── 步骤切换与提交 ── */
+function goStep(n) {
+  state.step = n;
+  ['step1', 'step2', 'step3'].forEach(function (id, i) {
+    document.getElementById(id).hidden = (i + 1) !== n;
+  });
+  renderSteps();
+  if (n === 2) { renderParams(); updatePreview(); }
+  if (n === 3) { renderFinal(); }
+}
+
+function renderFinal() {
+  const t = getTemplate(state.templateId);
+  const slots = collectSlots();
+  fetch('/rules/wizard/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template_id: state.templateId, slot_values: slots })
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    document.getElementById('finalSentence').textContent = data.error ? ('参数有误:' + data.error) : data.sentence;
+  });
+  const p = state.params;
+  document.getElementById('finalChips').innerHTML =
+    '<span class="chip chip-src-page">页面新建</span>' +
+    (p.hardness === 'hard'
+      ? '<span class="chip chip-hard">硬约束</span>'
+      : '<span class="chip chip-soft">软约束 · 权重 ' + esc(p.weight) + '</span>') +
+    '<span class="chip chip-pop">适用:' + esc(p.population) + '</span>';
+  document.getElementById('finalTpl').textContent = t.name;
+}
+
+function submitRule() {
+  document.getElementById('fTemplateId').value = state.templateId;
+  document.getElementById('fSlotValues').value = JSON.stringify(collectSlots());
+  document.getElementById('fKind').value = state.params.hardness;
+  document.getElementById('fWeight').value = state.params.hardness === 'soft' ? state.params.weight : '';
+  document.getElementById('fPopulation').value = state.params.population;
+  document.getElementById('submitForm').submit();
+}
+
+renderSteps();
+renderTplGrid();
+</script>
+{% endblock %}

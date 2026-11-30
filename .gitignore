@@ -32,6 +32,9 @@ generated-test-data/
 !.env.example
 deploy/config.json
 
+# 规则平台本地存储数据(运行期生成:规则实例/档案 JSON)
+rules/
+
 # IDE 配置
 .vscode/
 .idea/

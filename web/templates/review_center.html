@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.list-head { margin-bottom: 14px; }
+.list-head h2 { font-size: 1.1rem; }
+.muted { color: #64748b; font-size: 0.82rem; margin-top: 4px; }
+.muted-sm { color: #94a3b8; font-size: 0.76rem; }
+.review-list .rule-card { display: flex; justify-content: space-between; gap: 16px; padding: 16px 20px; margin-bottom: 12px; }
+.rule-main { flex: 1; min-width: 0; }
+.rule-desc { font-size: 0.94rem; font-weight: 600; }
+.rule-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.chip { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 0.72rem; font-weight: 500; }
+.chip-hard { background: #fee2e2; color: #991b1b; }
+.chip-soft { background: #dcfce7; color: #166534; }
+.chip-src-page { background: #ede9fe; color: #5b21b6; }
+.chip-src-upload { background: #e0f2fe; color: #075985; }
+.chip-pop { background: #f1f5f9; color: #475569; }
+.chip-recheck-wait { background: #fef9c3; color: #854d0e; }
+.rule-sub { font-size: 0.78rem; color: #94a3b8; }
+.review-actions { flex-shrink: 0; display: flex; align-items: center; gap: 8px; }
+.review-actions form { display: inline; }
+.trial-box { margin-top: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;
+             padding: 8px 12px; font-size: 0.8rem; color: #334155; }
+.trial-box.bad { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.empty { text-align: center; color: #94a3b8; padding: 30px 0; }
+{% endblock %}
+{% block content %}
+<div class="list-head">
+  <div>
+    <h2>审核中心</h2>
+    <div class="muted">待审核 {{ pending|length }} 条 · 待双人复核 {{ rechecks|length }} 条 ·
+      一审通过标记「待复核」(不直接生效),第二名审核人复核确认后标记「已复核」并生效</div>
+  </div>
+</div>
+
+{% if not pending %}
+<div class="card"><div class="empty">暂无待审核规则<br>
+  <span class="muted-sm">通过「新增规则」向导提交的规则会出现在这里</span></div></div>
+{% else %}
+<div class="review-list">
+  {% for r in pending %}
+  <div class="card rule-card">
+    <div class="rule-main">
+      <div class="rule-desc">{{ r.desc }}</div>
+      <div class="rule-meta">
+        {% if r.source == '页面新建' %}<span class="chip chip-src-page">页面新建</span>
+        {% else %}<span class="chip chip-src-upload">默认规则</span>{% endif %}
+        {% if r.kind == 'hard' %}<span class="chip chip-hard">硬约束</span>
+        {% else %}<span class="chip chip-soft">软约束 · 权重 {{ r.weight }}</span>{% endif %}
+        <span class="chip chip-pop">适用:{{ r.population }}</span>
+      </div>
+      <div class="rule-sub">
+        {% set t = templates.get(r.template_id) %}
+        模板:{% if t %}{{ t.name }}{% else %}<span style="color:#b91c1c">模板已失效({{ r.template_id }})</span>{% endif %}
+        · {{ r.created_at }} · 建议先试算再审核
+      </div>
+      <div class="trial-box" id="trial-{{ r.rule_id }}" hidden></div>
+    </div>
+    <div class="review-actions">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="trialRun('{{ r.rule_id }}')">试算</button>
+      <form method="post" action="/review/{{ r.rule_id }}/approve">
+        <button class="btn btn-primary btn-sm" type="submit">通过</button>
+      </form>
+      <button type="button" class="btn btn-danger-ghost btn-sm"
+              onclick="confirmReject('{{ r.rule_id }}')">退回修改</button>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if rechecks %}
+<h3 style="margin:6px 0 10px;font-size:0.98rem">待双人复核({{ rechecks|length }})</h3>
+<div class="review-list">
+  {% for r in rechecks %}
+  <div class="card rule-card">
+    <div class="rule-main">
+      <div class="rule-desc">{{ r.desc }}</div>
+      <div class="rule-meta">
+        {% if r.source == '页面新建' %}<span class="chip chip-src-page">页面新建</span>
+        {% else %}<span class="chip chip-src-upload">默认规则</span>{% endif %}
+        {% if r.kind == 'hard' %}<span class="chip chip-hard">硬约束</span>
+        {% else %}<span class="chip chip-soft">软约束 · 权重 {{ r.weight }}</span>{% endif %}
+        <span class="chip chip-recheck-wait">待复核</span>
+      </div>
+      <div class="rule-sub">治理要求:需第二名审核人复核确认(maker-checker)</div>
+    </div>
+    <div class="review-actions">
+      <form method="post" action="/review/{{ r.rule_id }}/confirm">
+        <button class="btn btn-success btn-sm" type="submit">复核确认</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<form id="rejectForm" method="post" style="display:none"></form>
+
+<script>
+/* 试算:真实求解器小样本(基线规则 + 候选规则),结果显示在卡片上 */
+function trialRun(rid) {
+  const box = document.getElementById('trial-' + rid);
+  box.hidden = false;
+  box.classList.remove('bad');
+  box.textContent = '试算中…';
+  fetch('/review/' + rid + '/trial', { method: 'POST' })
+    .then(function (r) { return r.json(); })
+    .then(function (data) {
+      if (data.error) {
+        box.classList.add('bad');
+        box.textContent = '试算失败:' + data.error;
+        return;
+      }
+      if (data.feasible) {
+        box.textContent = '试算结果:小样本 ' + data.sample + ' 人 · 全部完成分配(' + data.status +
+          ') · 便利度 ' + data.convenience + ' · 总费用 ' + data.cost + ' · 可安全生效';
+      } else {
+        box.classList.add('bad');
+        box.textContent = '试算结果:小样本 ' + data.sample + ' 人 · 不可行 · 涉及硬规则:' +
+          (data.violated || []).join('、') + '。建议调低权重或检查例外条件';
+      }
+    })
+    .catch(function () {
+      box.classList.add('bad');
+      box.textContent = '试算请求失败,请重试';
+    });
+}
+/* 退回修改:从待审核队列移除,提交人调整后可重新提交 */
+function confirmReject(rid) {
+  document.getElementById('rejectForm').action = '/review/' + rid + '/reject';
+  uiConfirm({
+    title: '退回修改', danger: true, okLabel: '退回', formId: 'rejectForm',
+    message: '确定退回这条规则吗?\n规则将从待审核队列移除,提交人调整后可重新提交。'
+  });
+}
+</script>
+{% endblock %}

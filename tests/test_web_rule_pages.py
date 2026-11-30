@@ -1,0 +1,483 @@
+# -*- coding: utf-8 -*-
+"""阶段 1b 规则平台页面的冒烟测试:四个新路由 GET 200 + 关键 POST。
+
+覆盖:规则管理(列表/编辑/删除)、模板管理(只读 + 引用计数)、档案管理
+(新增/重命名/删除/快照保存)、新增规则向导(预览/提交)、审核中心
+(待审核/试算/一审/复核/退回)、任务审核页冻结层合并与冲突裁决、
+模板内嵌 JS 的 node --check 校验。
+
+运行方式(仓库根目录): .venv\\Scripts\\python.exe -m pytest tests/test_web_rule_pages.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+
+# tests/test_mcp_tools.py 在导入时用内存 stub 替换 sys.modules 里的 boto3/botocore
+# (setdefault 语义,全 pytest 进程生效);本模块需要真实 boto3 来导入 web.app,
+# 因此导入前把 stub 换出——stub 只有 client 没有 resource,据此识别。
+_boto3 = sys.modules.get("boto3")
+if _boto3 is not None and not hasattr(_boto3, "resource"):
+    for _name in ("boto3", "botocore", "botocore.config", "botocore.exceptions"):
+        sys.modules.pop(_name, None)
+
+# web.app 导入期要求部署配置存在(环境变量优先, boto3 客户端惰性无网络)。
+os.environ.setdefault("AWS_REGION", "cn-north-1")
+os.environ.setdefault("BUCKET", "test-bucket")
+os.environ.setdefault("STATE_MACHINE_ARN", "arn:aws:states:cn-north-1:123:stateMachine:test")
+os.environ.setdefault("DEFAULT_ADMIN_EMAIL", "admin@example.com")
+
+import web.app as web_app  # noqa: E402  (环境变量须先就位)
+import rule_platform  # noqa: E402  (与 web.app 内部导入的是同一模块实例)
+
+
+def _fake_auth():
+    """绕过 Cognito:注入一个 active 管理员身份。"""
+    web_app.g.current_user = {
+        "sub": "tester", "email": "tester@example.com",
+        "role": "admin", "status": "active",
+    }
+    return None
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("RULE_STORE_DIR", str(tmp_path))
+    rule_platform.reset_rule_store_cache()
+    monkeypatch.setattr(web_app, "_authenticate_request", _fake_auth)
+    web_app.app.config["TESTING"] = True
+    yield web_app.app.test_client()
+    rule_platform.reset_rule_store_cache()
+
+
+@pytest.fixture()
+def store(client):
+    return rule_platform.get_rule_store()
+
+
+def _make_rule(store, *, status="pending", kind="hard", max_ratio=0.85):
+    return store.create_rule(
+        {
+            "template_id": "threshold",
+            "template_version": 1,
+            "slot_values": {"max_ratio": max_ratio, "by_cabin": True, "target": "flight"},
+            "kind": kind,
+            "weight": 0 if kind == "hard" else 80,
+            "label": "测试阈值规则",
+            "desc": f"每个航班各舱位分配不超过机位的 {max_ratio:.0%}",
+            "population": "全员",
+            "source": "页面新建",
+            "status": status,
+        },
+        created_by="tester@example.com",
+    )
+
+
+# ─── GET 200 冒烟 ────────────────────────────────────────────────────────────
+
+def test_rules_page_empty(client):
+    resp = client.get("/rules")
+    assert resp.status_code == 200
+    assert "暂无规则".encode() in resp.data
+
+
+def test_templates_page_lists_seven(client, store):
+    _make_rule(store)
+    resp = client.get("/templates")
+    assert resp.status_code == 200
+    for name in ("阈值型", "时间窗型", "分组一致型", "筛选排除型", "配额型", "资格映射型", "关联跟随型"):
+        assert name.encode() in resp.data
+    # 被引用次数来自 rule_store 统计
+    assert "被引用 1 次".encode() in resp.data
+
+
+def test_profiles_page_empty(client):
+    resp = client.get("/profiles")
+    assert resp.status_code == 200
+    assert "暂无档案".encode() in resp.data
+
+
+def test_wizard_page_lists_templates(client):
+    resp = client.get("/rules/wizard")
+    assert resp.status_code == 200
+    assert "threshold".encode() in resp.data
+    assert "第一步".encode() in resp.data
+
+
+def test_review_center_empty(client):
+    resp = client.get("/review")
+    assert resp.status_code == 200
+    assert "暂无待审核规则".encode() in resp.data
+
+
+# ─── 规则管理:新增(向导)→ 编辑 → 删除 ───────────────────────────────────────
+
+def test_wizard_preview_and_submit(client, store):
+    resp = client.post(
+        "/rules/wizard/preview",
+        json={"template_id": "threshold", "slot_values": {"max_ratio": 0.85}},
+    )
+    assert resp.status_code == 200
+    assert resp.get_json()["sentence"] == "每个航班各舱位分配不超过机位的 85%"
+
+    # 槽位非法(未知槽位键)→ 400
+    resp = client.post(
+        "/rules/wizard/preview",
+        json={"template_id": "threshold", "slot_values": {"max_ratio": 0.85, "nope": 1}},
+    )
+    assert resp.status_code == 400
+
+    resp = client.post(
+        "/rules/wizard/submit",
+        data={
+            "template_id": "threshold",
+            "slot_values": json.dumps({"max_ratio": 0.85}),
+            "kind": "soft",
+            "weight": "60",
+            "population": "国内航班乘客",
+        },
+    )
+    assert resp.status_code == 302
+    assert "/review" in resp.headers["Location"]
+    rules = store.list_rules(status="pending")
+    assert len(rules) == 1
+    record = rules[0]
+    assert record["status"] == "pending"
+    assert record["source"] == "页面新建"
+    assert record["kind"] == "soft"
+    assert record["weight"] == 60
+    assert record["desc"] == "每个航班各舱位分配不超过机位的 85%"
+    assert record["template_version"] == 1
+
+    # 列表页可见 + 统计
+    resp = client.get("/rules")
+    assert resp.status_code == 200
+    assert "每个航班各舱位分配不超过机位的 85%".encode() in resp.data
+    assert "待审核".encode() in resp.data
+
+
+def test_rule_edit_and_history(client, store):
+    record = _make_rule(store, kind="soft")
+    rid = record["rule_id"]
+    resp = client.post(
+        f"/rules/{rid}/edit",
+        data={"desc": "新描述", "weight": "120", "population": "职级 M5+ 乘客"},
+    )
+    assert resp.status_code == 302
+    updated = store.get_rule(rid)
+    assert updated["desc"] == "新描述"
+    assert updated["weight"] == 120
+    assert updated["population"] == "职级 M5+ 乘客"
+    assert any("编辑规则" in h["change"] for h in updated["history"])
+
+
+def test_rule_delete_syncs_profiles(client, store):
+    record = _make_rule(store, status="active")
+    rid = record["rule_id"]
+    store.create_profile("标准档")
+    store.set_profile_override("标准档", rid, {"enabled": False, "weight": 30})
+    resp = client.post(f"/rules/{rid}/delete")
+    assert resp.status_code == 302
+    with pytest.raises(KeyError):
+        store.get_rule(rid)
+    assert rid not in store.get_profile("标准档")["overrides"]
+
+
+# ─── 档案管理 ────────────────────────────────────────────────────────────────
+
+def test_profile_lifecycle_and_snapshot(client, store):
+    record = _make_rule(store, status="active", kind="soft")
+    rid = record["rule_id"]
+
+    # 新增
+    resp = client.post("/profiles/create", data={"name": "春运保障档"})
+    assert resp.status_code == 302
+    assert store.get_profile("春运保障档")["overrides"] == {}
+
+    # 快照页:全量已生效规则都在(缺省启用 + 跟随规则库)
+    resp = client.get("/profiles?name=春运保障档")
+    assert resp.status_code == 200
+    assert "每个航班各舱位分配不超过机位的 85%".encode() in resp.data
+
+    # 保存快照:停用 + 改权重
+    resp = client.post(
+        "/profiles/春运保障档/overrides",
+        data={f"weight_{rid}": "99"},  # enabled 未勾选 → 停用
+    )
+    assert resp.status_code == 302
+    override = store.get_profile("春运保障档")["overrides"][rid]
+    assert override == {"enabled": False, "weight": 99}
+
+    # 重命名(快照保留)
+    resp = client.post("/profiles/春运保障档/rename", data={"name": "春运档"})
+    assert resp.status_code == 302
+    assert store.get_profile("春运档")["overrides"][rid] == {"enabled": False, "weight": 99}
+    with pytest.raises(KeyError):
+        store.get_profile("春运保障档")
+
+    # 删除(至少保留一个档案 → 拒绝)
+    resp = client.post("/profiles/春运档/delete", follow_redirects=True)
+    assert "至少保留一个档案".encode() in resp.data
+    store.create_profile("淡季宽松档")
+    resp = client.post("/profiles/春运档/delete")
+    assert resp.status_code == 302
+    with pytest.raises(KeyError):
+        store.get_profile("春运档")
+
+
+def test_profile_override_weight_ignored_for_hard(client, store):
+    record = _make_rule(store, status="active", kind="hard")
+    rid = record["rule_id"]
+    store.create_profile("标准档")
+    client.post(
+        "/profiles/标准档/overrides",
+        data={f"enabled_{rid}": "1", f"weight_{rid}": "500"},
+    )
+    # 硬约束权重禁用:服务端忽略硬约束的权重输入,保持跟随规则库
+    assert store.get_profile("标准档")["overrides"][rid] == {"enabled": True, "weight": None}
+
+
+# ─── 审核中心:试算 / 一审 → 复核 → 生效 / 退回 ───────────────────────────────
+
+def test_review_flow_approve_confirm(client, store):
+    record = _make_rule(store)
+    rid = record["rule_id"]
+
+    resp = client.get("/review")
+    assert resp.status_code == 200
+    assert record["desc"].encode() in resp.data
+
+    # 一审通过:状态保持 pending,recheck=pending,进入待双人复核区
+    resp = client.post(f"/review/{rid}/approve")
+    assert resp.status_code == 302
+    after_first = store.get_rule(rid)
+    assert after_first["status"] == "pending"
+    assert after_first["recheck"] == "pending"
+    resp = client.get("/review")
+    assert "待双人复核(1)".encode() in resp.data
+
+    # 复核确认:生效
+    resp = client.post(f"/review/{rid}/confirm")
+    assert resp.status_code == 302
+    after_confirm = store.get_rule(rid)
+    assert after_confirm["status"] == "active"
+    assert after_confirm["recheck"] == "done"
+
+    # 生效后进入档案全量快照(缺省启用)
+    store.create_profile("标准档")
+    resp = client.get("/profiles?name=标准档")
+    assert record["desc"].encode() in resp.data
+
+
+def test_review_reject_removes_pending(client, store):
+    record = _make_rule(store)
+    rid = record["rule_id"]
+    resp = client.post(f"/review/{rid}/reject")
+    assert resp.status_code == 302
+    with pytest.raises(KeyError):
+        store.get_rule(rid)
+
+
+def test_review_trial_runs_solver(client, store):
+    # 软约束时间窗候选规则:真实求解器小样本应可行
+    record = store.create_rule(
+        {
+            "template_id": "time_window",
+            "template_version": 1,
+            "slot_values": {
+                "direction": "去程", "field": "抵达",
+                "window_start": "06:00", "window_end": "23:00", "weight": 80,
+            },
+            "kind": "soft",
+            "weight": 80,
+            "label": "测试时间窗",
+            "desc": "去程尽量在 06:00–23:00 抵达",
+            "population": "全员",
+            "source": "页面新建",
+            "status": "pending",
+        },
+        created_by="tester@example.com",
+    )
+    resp = client.post(f"/review/{record['rule_id']}/trial")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["feasible"] is True
+    assert data["sample"] == 4
+    assert data["assigned"] == 4
+    assert data["status"] in ("OPTIMAL", "FEASIBLE")
+
+
+# ─── 任务审核页:冻结层合并 + 冲突裁决 ─────────────────────────────────────────
+
+SID = "testsid01"
+
+
+def _fake_session_s3(monkeypatch, store):
+    """冻结层:标准档 + capacity_ratio 0.8;提取层:capacity_ratio 0.75(同语义冲突)。"""
+    record = _make_rule(store, status="active", max_ratio=0.8)
+    store.create_profile("标准档")
+    objects = {
+        f"sessions/{SID}/meta.json": {
+            "session_id": SID, "step": "reviewing_constraints",
+            "profile": "标准档", "owner_sub": "tester",
+        },
+        f"sessions/{SID}/review_constraints.json": {"task_token": "fake-token"},
+        f"sessions/{SID}/constraints_validated.json": {
+            "version": 1,
+            "constraints": [
+                {
+                    "id": "rule-1", "type": "capacity_ratio", "kind": "hard",
+                    "weight": 100,
+                    "params": {"max_ratio": 0.75, "by_cabin": True, "target": "flight"},
+                    "description": "各舱分配不得超过机位的 75%",
+                    "source": "规则表提取",
+                }
+            ],
+            "validation": {},
+        },
+    }
+    written = {}
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+    monkeypatch.setattr(
+        web_app, "_put_s3_json", lambda key, data: written.__setitem__(key, data)
+    )
+
+    class _S3Stub:
+        def delete_object(self, **kwargs):
+            return None
+
+    monkeypatch.setattr(web_app, "s3", _S3Stub())
+    return record, written
+
+
+def _row_form(i, entry, enabled="1"):
+    return {
+        f"id_{i}": entry["id"],
+        f"type_{i}": entry["type"],
+        f"description_{i}": entry["description"],
+        f"kind_{i}": entry["kind"],
+        f"weight_{i}": str(entry["weight"]),
+        f"source_{i}": entry["source"],
+        f"deleted_{i}": "0",
+        f"enabled_{i}": enabled,
+    }
+
+
+def test_review_constraints_merges_frozen_and_conflicts(client, store, monkeypatch):
+    record, _ = _fake_session_s3(monkeypatch, store)
+    resp = client.get(f"/session/{SID}/review/constraints")
+    assert resp.status_code == 200
+    # 冻结层(档案 0.8)与提取层(规则表 0.75)合并展示,来源标签区分
+    assert "每个航班各舱位分配不超过机位的 80%".encode() in resp.data
+    assert "各舱分配不得超过机位的 75%".encode() in resp.data
+    assert "页面新建".encode() in resp.data
+    assert "规则表提取".encode() in resp.data
+    # 冲突裁决横幅:同语义参数不同 → 二选一
+    assert "冲突裁决(1 对)".encode() in resp.data
+    assert "采用档案版本".encode() in resp.data
+    assert "采用规则表版本".encode() in resp.data
+    assert record["rule_id"].encode() in resp.data
+
+
+def test_review_constraints_adjudicate_frozen(client, store, monkeypatch):
+    record, written = _fake_session_s3(monkeypatch, store)
+    frozen_entry = {
+        "id": record["rule_id"], "type": "capacity_ratio",
+        "description": record["desc"], "kind": "hard", "weight": 0,
+        "source": "页面新建",
+    }
+    extracted_entry = {
+        "id": "rule-1", "type": "capacity_ratio",
+        "description": "各舱分配不得超过机位的 75%", "kind": "hard", "weight": 100,
+        "source": "规则表提取",
+    }
+    form = {"constraint_count": "2", "conflict_0": "frozen"}
+    form.update(_row_form(0, extracted_entry))
+    form.update(_row_form(1, frozen_entry))
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 302
+    saved = written[f"sessions/{SID}/constraints.json"]["constraints"]
+    # 采用档案版本 → 提取层(0.75)被删,只剩冻结层(0.8)
+    assert len(saved) == 1
+    assert saved[0]["id"] == record["rule_id"]
+    assert saved[0]["params"]["max_ratio"] == pytest.approx(0.8)
+    assert saved[0]["enabled"] is True
+
+
+def test_review_constraints_adjudicate_extracted(client, store, monkeypatch):
+    record, written = _fake_session_s3(monkeypatch, store)
+    frozen_entry = {
+        "id": record["rule_id"], "type": "capacity_ratio",
+        "description": record["desc"], "kind": "hard", "weight": 0,
+        "source": "页面新建",
+    }
+    extracted_entry = {
+        "id": "rule-1", "type": "capacity_ratio",
+        "description": "各舱分配不得超过机位的 75%", "kind": "hard", "weight": 100,
+        "source": "规则表提取",
+    }
+    form = {"constraint_count": "2", "conflict_0": "extracted"}
+    form.update(_row_form(0, extracted_entry))
+    form.update(_row_form(1, frozen_entry))
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 302
+    saved = written[f"sessions/{SID}/constraints.json"]["constraints"]
+    # 采用规则表版本 → 冻结层(0.8)被删,只剩提取层(0.75)
+    assert len(saved) == 1
+    assert saved[0]["id"] == "rule-1"
+    assert saved[0]["params"]["max_ratio"] == pytest.approx(0.75)
+
+
+def test_review_constraints_no_profile_no_frozen(client, store, monkeypatch):
+    objects = {
+        f"sessions/{SID}/meta.json": {"session_id": SID, "step": "reviewing_constraints"},
+        f"sessions/{SID}/review_constraints.json": {"task_token": "fake-token"},
+        f"sessions/{SID}/constraints_validated.json": {
+            "version": 1,
+            "constraints": [
+                {
+                    "id": "rule-1", "type": "must_attend", "kind": "hard",
+                    "weight": 100, "params": {},
+                    "description": "仅出席且公司安排的人必须进入分配",
+                    "source": "规则表提取",
+                }
+            ],
+        },
+    }
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+    resp = client.get(f"/session/{SID}/review/constraints")
+    assert resp.status_code == 200
+    assert "冲突裁决".encode() not in resp.data
+    assert "冻结层不可用".encode() not in resp.data
+
+
+# ─── 模板内嵌 JS:node --check ────────────────────────────────────────────────
+
+NODE = rule_platform.node_executable()
+
+
+@pytest.mark.skipif(NODE is None, reason="未找到 node 可执行文件")
+def test_inline_js_passes_node_check(client, store, tmp_path):
+    _make_rule(store)
+    store.create_profile("标准档")
+    pages = ["/rules", "/templates", "/profiles", "/rules/wizard", "/review"]
+    script_blocks = []
+    for page in pages:
+        resp = client.get(page)
+        assert resp.status_code == 200
+        html = resp.data.decode("utf-8")
+        script_blocks += re.findall(r"<script>(.*?)</script>", html, re.DOTALL)
+    assert script_blocks, "页面应包含内嵌 JS"
+    for index, block in enumerate(script_blocks):
+        js_file = tmp_path / f"inline_{index}.js"
+        js_file.write_text(block, encoding="utf-8")
+        result = subprocess.run(
+            [NODE, "--check", str(js_file)], capture_output=True, text=True,
+        )
+        assert result.returncode == 0, f"第 {index} 段内嵌 JS 语法错误: {result.stderr}"
