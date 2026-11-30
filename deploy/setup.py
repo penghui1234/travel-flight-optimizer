@@ -1286,14 +1286,20 @@ def _zip_lambda(
                 zf.writestr("pipeline/__init__.py", "")
                 for file_path in extra_files:
                     if file_path.suffix == ".py":
-                        if file_path.name != "__init__.py":
+                        # specs/ 子包保持目录结构(constraint_schema 依赖 pipeline.specs);
+                        # 子包的 __init__.py 含注册逻辑,必须真实写入。
+                        if file_path.parent.name == "specs":
+                            zf.write(file_path, f"pipeline/specs/{file_path.name}")
+                        elif file_path.name != "__init__.py":
                             zf.write(file_path, f"pipeline/{file_path.name}")
                     else:
                         zf.write(file_path, file_path.name)
 
 
 def setup_lambda(_: dict[str, str]) -> str:
-    pipeline_files = list((ROOT / "pipeline").glob("*.py"))
+    # 约束校验已收拢到 pipeline/specs 注册表,两个 Lambda 都需同步打包该子包。
+    spec_files = sorted((ROOT / "pipeline" / "specs").glob("*.py"))
+    pipeline_files = list((ROOT / "pipeline").glob("*.py")) + spec_files
     lambdas = [
         {
             "name": MCP_FUNCTION_NAME,
@@ -1303,10 +1309,11 @@ def setup_lambda(_: dict[str, str]) -> str:
             "timeout": 900,
             "memory": 512,
             "architecture": LAMBDA_ARCHITECTURE,
-            # mcp_tools 与 Solver 共用 params Schema；仅打包该轻量模块。
+            # mcp_tools 与 Solver 共用 params Schema；仅打包该校验侧(注册表随之入包)。
             "extra": [
                 ROOT / "pipeline" / "constraint_schema.py",
                 ROOT / "pipeline" / "resource_schema.py",
+                *spec_files,
             ],
             "requirements": ["numpy==1.26.4", "pandas==2.2.3", "openpyxl==3.1.5"],
         },

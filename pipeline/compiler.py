@@ -16,6 +16,7 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 from .constraints import ConstraintIR, ConstraintKind, ConstraintType
+from .specs import SPEC_REGISTRY
 from .resources import (
     CABIN_NAMES,
     CABIN_ORDER,
@@ -640,21 +641,9 @@ def _time_to_minutes(s: str) -> int | None:
         return None
 
 
+# 分发表由注册表派生:每个 spec 的 compile_handler 按名绑定到本模块的
+# _handle_* 函数(编译实现本期不变)。spec 指向不存在的函数时导入即报错。
 HANDLERS: dict[ConstraintType, Any] = {
-    ConstraintType.MUST_ATTEND: _handle_must_attend,
-    ConstraintType.SAME_GROUP_SAME_ASSIGNMENT: _handle_same_group_same_assignment,
-    ConstraintType.SAME_GROUP_SAME_FIELD: _handle_same_group_same_field,
-    ConstraintType.CABIN_ELIGIBILITY: _handle_cabin_eligibility,
-    ConstraintType.CABIN_MIN: _handle_cabin_min,
-    ConstraintType.CAPACITY: _handle_capacity,
-    ConstraintType.CAPACITY_RATIO: _handle_capacity_ratio,
-    ConstraintType.POOL_CAPACITY_WITH_TOLERANCE: _handle_pool_capacity_with_tolerance,
-    ConstraintType.FORBIDDEN_FOR_SUBSET: _handle_forbidden_for_subset,
-    ConstraintType.PREFER_MATCH: _handle_prefer_match,
-    ConstraintType.PREFER_ATTR_WINDOW: _handle_prefer_attr_window,
-    ConstraintType.LINKED_ASSIGNMENT: _handle_linked_assignment,
-    ConstraintType.NEAREST_PORT: _handle_nearest_port,
-    ConstraintType.CONNECTION_REQUIRED: _handle_connection_required,
-    ConstraintType.AVOID_BACKTRACKING: _handle_avoid_backtracking,
-    ConstraintType.Y_ONLY_PORT_FALLBACK: _handle_y_only_port_fallback,
+    ConstraintType(spec.name): globals()[spec.compile_handler]
+    for spec in SPEC_REGISTRY.values()
 }

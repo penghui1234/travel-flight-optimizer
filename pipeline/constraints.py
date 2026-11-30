@@ -16,25 +16,16 @@ from pathlib import Path
 from typing import Any
 
 from .constraint_schema import normalize_constraint_params
+from .specs import SPEC_REGISTRY
 
 
-class ConstraintType(str, Enum):
-    MUST_ATTEND = "must_attend"
-    SAME_GROUP_SAME_ASSIGNMENT = "same_group_same_assignment"
-    SAME_GROUP_SAME_FIELD = "same_group_same_field"
-    CABIN_ELIGIBILITY = "cabin_eligibility"
-    CABIN_MIN = "cabin_min"
-    CAPACITY = "capacity"
-    CAPACITY_RATIO = "capacity_ratio"
-    POOL_CAPACITY_WITH_TOLERANCE = "pool_capacity_with_tolerance"
-    FORBIDDEN_FOR_SUBSET = "forbidden_for_subset"
-    PREFER_MATCH = "prefer_match"
-    PREFER_ATTR_WINDOW = "prefer_attr_window"
-    LINKED_ASSIGNMENT = "linked_assignment"
-    NEAREST_PORT = "nearest_port"
-    CONNECTION_REQUIRED = "connection_required"
-    AVOID_BACKTRACKING = "avoid_backtracking"
-    Y_ONLY_PORT_FALLBACK = "y_only_port_fallback"
+# 枚举由注册表派生:新增一个 spec 文件即自动获得枚举成员,公共代码零改动
+# (设计 v3 §4.1,注册表是约束类型知识的唯一事实源)。
+ConstraintType = Enum(
+    "ConstraintType",
+    {spec.name.upper(): spec.name for spec in SPEC_REGISTRY.values()},
+    type=str,
+)
 
 
 class ConstraintKind(str, Enum):
