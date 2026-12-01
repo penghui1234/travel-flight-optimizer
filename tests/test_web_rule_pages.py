@@ -587,6 +587,7 @@ def test_list_sessions_parallel_and_cached(client, monkeypatch):
         f"sessions/s{i}/meta.json": {
             "session_id": f"s{i}", "owner_sub": "tester",
             "step": "finished", "created_at": f"2026-01-0{i}T00:00:00+00:00",
+            "execution_arn": f"arn:aws:states:cn-north-1:123:execution:cyts-s{i}",
         }
         for i in range(1, 6)
     }
