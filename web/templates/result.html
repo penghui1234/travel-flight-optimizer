@@ -96,6 +96,33 @@ tbody tr:hover { background: #f8fafc; }
 </div>
 {% endif %}
 
+{% if followups %}
+{% set dropped = followups | selectattr('disposition', 'equalto', '未参与求解') | list %}
+{% set approx = followups | selectattr('disposition', 'equalto', '近似执行') | list %}
+<div class="card" style="border-left:4px solid #f59e0b">
+  <h3 style="font-size:0.95rem;margin-bottom:6px">需人工处理的规则（{{ followups|length }}）</h3>
+  <p style="font-size:0.82rem;color:#64748b;margin-bottom:10px">
+    以下规则未能完全自动适配（提取/校验存疑），请按分组跟进。
+  </p>
+  {% if dropped %}
+  <b style="font-size:0.84rem;color:#b45309">未参与求解 · 需人工跟进</b>
+  <ul style="margin:6px 0 12px 18px;font-size:0.86rem">
+    {% for r in dropped %}
+    <li>{{ r.description }} <span style="color:#94a3b8;font-size:0.78rem">（{{ r.note }}）</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if approx %}
+  <b style="font-size:0.84rem;color:#1d4ed8">近似执行 · 建议人工复核结果</b>
+  <ul style="margin:6px 0 0 18px;font-size:0.86rem">
+    {% for r in approx %}
+    <li>{{ r.description }} <span style="color:#94a3b8;font-size:0.78rem">（{{ r.note }}）</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if can_decide %}
 <div class="card" style="border-left:4px solid #1d4ed8">
   <h3 style="font-size:0.95rem;margin-bottom:6px">对结果满意吗？</h3>

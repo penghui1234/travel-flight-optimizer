@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """阶段 1b 规则平台页面的冒烟测试:四个新路由 GET 200 + 关键 POST。
 
-覆盖:规则管理(列表/编辑/删除)、模板管理(只读 + 引用计数)、档案管理
-(新增/重命名/删除/快照保存)、新增规则向导(预览/提交)、审核中心
-(待审核/试算/一审/复核/退回)、任务审核页冻结层合并与冲突裁决、
-工作台档案选择器与上传 meta.profile、任务流程入口 /task、侧边导航
-(管理员项/角标)、模板内嵌 JS 的 node --check 校验。
+覆盖:常驻规则(列表/编辑/删除/导入/导出)、模板管理页下线、档案管理
+(新增/重命名/删除/快照保存)、新增规则向导(预览/提交)、审核中心单审
+(待审核/试算/通过即生效/退回)、任务审核页冻结层合并与冲突裁决、
+未适配规则标注与人工跟进清单、工作台档案选择器与上传 meta.profile、
+任务流程入口 /task、侧边导航(管理员项/角标)、CSV 下载 BOM 透传、
+模板内嵌 JS 的 node --check 校验。
 
 运行方式(仓库根目录): .venv\\Scripts\\python.exe -m pytest tests/test_web_rule_pages.py
 """
@@ -88,16 +89,17 @@ def test_rules_page_empty(client):
     resp = client.get("/rules")
     assert resp.status_code == 200
     assert "暂无规则".encode() in resp.data
+    # 方案 B 命名:页面更名为「常驻规则」
+    assert "常驻规则".encode() in resp.data
+    # 导入/导出入口
+    assert "导出".encode() in resp.data
+    assert "导入".encode() in resp.data
 
 
-def test_templates_page_lists_seven(client, store):
-    _make_rule(store)
+def test_templates_page_removed(client):
+    # 模板管理页已下线(模板引擎保留,向导仍用):路由不存在
     resp = client.get("/templates")
-    assert resp.status_code == 200
-    for name in ("阈值型", "时间窗型", "分组一致型", "筛选排除型", "配额型", "资格映射型", "关联跟随型"):
-        assert name.encode() in resp.data
-    # 被引用次数来自 rule_store 统计
-    assert "被引用 1 次".encode() in resp.data
+    assert resp.status_code == 404
 
 
 def test_profiles_page_empty(client):
@@ -248,7 +250,8 @@ def test_profile_override_weight_ignored_for_hard(client, store):
 
 # ─── 审核中心:试算 / 一审 → 复核 → 生效 / 退回 ───────────────────────────────
 
-def test_review_flow_approve_confirm(client, store):
+def test_review_flow_single_approve(client, store):
+    """单审:通过即生效;无待双人复核队列;生效后进入档案快照。"""
     record = _make_rule(store)
     rid = record["rule_id"]
 
@@ -256,21 +259,14 @@ def test_review_flow_approve_confirm(client, store):
     assert resp.status_code == 200
     assert record["desc"].encode() in resp.data
 
-    # 一审通过:状态保持 pending,recheck=pending,进入待双人复核区
+    # 单审通过:直接生效,审核队列清空
     resp = client.post(f"/review/{rid}/approve")
     assert resp.status_code == 302
-    after_first = store.get_rule(rid)
-    assert after_first["status"] == "pending"
-    assert after_first["recheck"] == "pending"
+    after = store.get_rule(rid)
+    assert after["status"] == "active"
     resp = client.get("/review")
-    assert "待双人复核(1)".encode() in resp.data
-
-    # 复核确认:生效
-    resp = client.post(f"/review/{rid}/confirm")
-    assert resp.status_code == 302
-    after_confirm = store.get_rule(rid)
-    assert after_confirm["status"] == "active"
-    assert after_confirm["recheck"] == "done"
+    assert "待双人复核".encode() not in resp.data
+    assert "暂无待审核规则".encode() in resp.data
 
     # 生效后进入档案全量快照(缺省启用)
     store.create_profile("标准档")
@@ -316,6 +312,137 @@ def test_review_trial_runs_solver(client, store):
     assert data["status"] in ("OPTIMAL", "FEASIBLE")
 
 
+# ─── 规则库导入 / 导出 ───────────────────────────────────────────────────────
+
+def _export_payload(client):
+    resp = client.get("/rules/export")
+    assert resp.status_code == 200
+    assert "application/json" in resp.headers["Content-Type"]
+    return json.loads(resp.data.decode("utf-8"))
+
+
+def test_rules_export_and_import_roundtrip(client, store):
+    _make_rule(store, status="active", kind="soft", max_ratio=0.8)
+    payload = _export_payload(client)
+    assert payload["version"] == 1
+    assert len(payload["rules"]) == 1
+    assert payload["rules"][0]["slot_values"]["max_ratio"] == pytest.approx(0.8)
+
+    # 导入同一份(状态强制 pending,重新分配 id)
+    resp = client.post(
+        "/rules/import",
+        data={"file": (io.BytesIO(json.dumps(payload).encode("utf-8")), "rules.json")},
+        content_type="multipart/form-data",
+    )
+    assert resp.status_code == 302
+    assert "/review" in resp.headers["Location"]
+    pending = store.list_rules(status="pending")
+    assert len(pending) == 1
+    assert pending[0]["template_id"] == "threshold"
+    assert pending[0]["slot_values"]["max_ratio"] == pytest.approx(0.8)
+    assert pending[0]["rule_id"] != payload["rules"][0].get("rule_id")
+
+
+def test_rules_import_all_or_nothing(client, store):
+    bad_payload = {
+        "version": 1,
+        "rules": [
+            {"template_id": "threshold", "template_version": 1,
+             "slot_values": {"max_ratio": 0.85}, "kind": "hard", "label": "合法"},
+            {"template_id": "no-such-template", "template_version": 1,
+             "slot_values": {}, "kind": "hard", "label": "模板不存在"},
+        ],
+    }
+    resp = client.post(
+        "/rules/import",
+        data={"file": (io.BytesIO(json.dumps(bad_payload).encode("utf-8")), "rules.json")},
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert "导入失败，未写入任何规则".encode() in resp.data
+    # 全有或全无:合法那条也不能写入
+    assert store.list_rules() == []
+
+
+# ─── 未适配规则标注与人工跟进清单 ─────────────────────────────────────────────
+
+def _fake_session_unfit(monkeypatch):
+    objects = {
+        f"sessions/{SID}/meta.json": {
+            "session_id": SID, "step": "reviewing_constraints", "owner_sub": "tester",
+        },
+        f"sessions/{SID}/review_constraints.json": {"task_token": "fake-token"},
+        f"sessions/{SID}/constraints_validated.json": {
+            "version": 1,
+            "constraints": [
+                {
+                    "id": "rule-1", "type": "prefer_match", "kind": "soft", "weight": 50,
+                    "params": {
+                        "prefer": "同属地城市尽量同航班", "weight": 50,
+                        "confidence": "low",
+                        "validation_note": "原文「尽量照顾年长旅客」无年龄字段,按同属地近似映射",
+                    },
+                    "description": "尽量照顾年长旅客",
+                    "source": "规则表提取",
+                }
+            ],
+            "validation": {},
+        },
+    }
+    written = {}
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+    monkeypatch.setattr(
+        web_app, "_put_s3_json", lambda key, data: written.__setitem__(key, data)
+    )
+
+    class _S3Stub:
+        def delete_object(self, **kwargs):
+            return None
+
+    monkeypatch.setattr(web_app, "s3", _S3Stub())
+    return objects, written
+
+
+def test_review_constraints_marks_unfit_rules(client, store, monkeypatch):
+    _fake_session_unfit(monkeypatch)
+    resp = client.get(f"/session/{SID}/review/constraints")
+    assert resp.status_code == 200
+    # 行级「未适配」chip(带存疑原因) + 顶部横幅
+    assert "未适配".encode() in resp.data
+    assert "未能完全自动适配".encode() in resp.data
+    assert "尽量照顾年长旅客".encode() in resp.data
+
+
+def test_manual_followups_written_and_shown_on_result(client, store, monkeypatch):
+    objects, written = _fake_session_unfit(monkeypatch)
+    # 提交审核:停用该未适配规则 → 未参与求解,进人工跟进清单
+    form = {
+        "constraint_count": "1",
+        "id_0": "rule-1", "type_0": "prefer_match",
+        "description_0": "尽量照顾年长旅客",
+        "kind_0": "soft", "weight_0": "50", "source_0": "规则表提取",
+        "deleted_0": "0",  # enabled_0 不提交 = 停用
+    }
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 302
+    followups = written[f"sessions/{SID}/manual_followups.json"]["rules"]
+    assert len(followups) == 1
+    assert followups[0]["disposition"] == "未参与求解"
+    assert "年长旅客" in followups[0]["description"]
+
+    # 结果页展示「需人工处理的规则」卡片
+    objects[f"sessions/{SID}/solve_result.json"] = {
+        "status": "OPTIMAL", "num_assigned": 4,
+        "convenience_score": 0, "cost_score": 0,
+    }
+    objects[f"sessions/{SID}/manual_followups.json"] = {"version": 1, "rules": followups}
+    resp = client.get(f"/session/{SID}/result")
+    assert resp.status_code == 200
+    assert "需人工处理的规则".encode() in resp.data
+    assert "未参与求解".encode() in resp.data
+    assert "尽量照顾年长旅客".encode() in resp.data
+
+
 # ─── 工作台 / 任务流程入口 / 侧边导航(原型对齐) ───────────────────────────────
 
 class _S3ListStub:
@@ -343,6 +470,9 @@ def test_index_profile_selector_and_sidebar(client, store, monkeypatch):
     assert "任务流程".encode() in html
     assert "用户管理".encode() in html
     assert "nav-badge".encode() in html
+    # 档案管理入口保留(选择器留默认空);模板管理页已下线,导航无此项
+    assert "档案管理".encode() in html
+    assert 'href="/templates"'.encode() not in html
     # 删除任务走居中模态框,不再是原生 confirm
     assert b"return confirm(" not in html
 
@@ -677,7 +807,7 @@ NODE = rule_platform.node_executable()
 def test_inline_js_passes_node_check(client, store, tmp_path):
     _make_rule(store)
     store.create_profile("标准档")
-    pages = ["/rules", "/templates", "/profiles", "/rules/wizard", "/review"]
+    pages = ["/rules", "/profiles", "/rules/wizard", "/review"]
     script_blocks = []
     for page in pages:
         resp = client.get(page)

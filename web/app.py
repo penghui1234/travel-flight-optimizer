@@ -711,6 +711,30 @@ def review_constraints(sid):
             }
             edited_constraints.append(c)
 
+        # 未适配规则(提取/校验存疑:confidence=low 或 validation_note)连同最终处置落盘,
+        # 供结果页「需人工处理」清单展示;每轮审核重写,避免旧清单残留。
+        manual = []
+        for i in range(count):
+            if i >= len(merged):
+                continue
+            src_params = merged[i].get("params", {}) or {}
+            if src_params.get("confidence") != "low" and not src_params.get("validation_note"):
+                continue
+            removed = (
+                request.form.get(f"deleted_{i}", "0") == "1"
+                or i in adjudicated
+                or request.form.get(f"enabled_{i}", "") != "1"
+            )
+            manual.append({
+                "id": request.form.get(f"id_{i}", "") or merged[i].get("id", ""),
+                "description": request.form.get(f"description_{i}", "")
+                               or merged[i].get("description", ""),
+                "source": merged[i].get("source", ""),
+                "note": src_params.get("validation_note") or "提取置信度低，按近似语义映射",
+                "disposition": "未参与求解" if removed else "近似执行",
+            })
+        _put_s3_json(f"sessions/{sid}/manual_followups.json", {"version": 1, "rules": manual})
+
         parsed = {
             "version": llm_constraints.get("version", 1),
             "constraints": edited_constraints,
@@ -907,9 +931,12 @@ def result(sid):
     total_persons = 0
     if solve_result.get("status") != "INFEASIBLE":
         assignments, total_persons = _load_solution_rows(sid)
+    # 未适配规则人工跟进清单(审核阶段落盘;无清单时为空,卡片不展示)
+    followups = (_load_s3_json(f"sessions/{sid}/manual_followups.json") or {}).get("rules", [])
     return render_template("result.html", sid=sid, result=solve_result,
                            can_decide=can_decide, assignments=assignments,
-                           total_persons=total_persons, active_page="task")
+                           total_persons=total_persons, followups=followups,
+                           active_page="task")
 
 
 @app.route("/session/<sid>/decide", methods=["POST"])

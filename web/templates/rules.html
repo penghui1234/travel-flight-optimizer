@@ -30,13 +30,20 @@
 {% block content %}
 <div class="list-head">
   <div>
-    <h2>规则管理</h2>
-    <div class="muted">全量规则 {{ stats.total }} 条(默认规则 {{ stats.builtin }} + 页面新建 {{ stats.custom }})
-      · 已生效 {{ stats.active }} · 待审核 {{ stats.pending }}。
-      已生效规则会在任务「规则审核」阶段与提取规则合并出现。</div>
+    <h2>常驻规则</h2>
+    <div class="muted">制度型规则：一次配置，选用档案的任务自动生效。<b>项目特异规则请随任务上传规则表，不进本库。</b><br>
+      全量规则 {{ stats.total }} 条(默认规则 {{ stats.builtin }} + 页面新建 {{ stats.custom }})
+      · 已生效 {{ stats.active }} · 待审核 {{ stats.pending }}；已生效规则会在任务「规则审核」阶段与提取规则合并出现。</div>
   </div>
-  <a class="btn btn-primary" href="/rules/wizard">+ 新增规则</a>
+  <div style="display:flex;gap:8px;flex-shrink:0">
+    <a class="btn btn-ghost" href="/rules/export">导出</a>
+    <button type="button" class="btn btn-ghost" onclick="document.getElementById('importFile').click()">导入</button>
+    <a class="btn btn-primary" href="/rules/wizard">+ 新增规则</a>
+  </div>
 </div>
+<form id="importForm" method="post" action="/rules/import" enctype="multipart/form-data" style="display:none">
+  <input type="file" id="importFile" name="file" accept=".json" onchange="this.form.submit()">
+</form>
 
 {% if not rules %}
 <div class="card"><div class="empty">暂无规则<br>
@@ -53,8 +60,6 @@
       {% if r.kind == 'hard' %}<span class="chip chip-hard">硬约束</span>
       {% else %}<span class="chip chip-soft">软约束 · 权重 {{ r.weight }}</span>{% endif %}
       <span class="chip chip-pop">适用:{{ r.population }}</span>
-      {% if r.recheck == 'pending' %}<span class="chip chip-recheck-wait">待复核</span>
-      {% elif r.recheck == 'done' %}<span class="chip chip-recheck-done">已复核</span>{% endif %}
     </div>
     <div class="rule-sub">
       {% set t = templates.get(r.template_id) %}

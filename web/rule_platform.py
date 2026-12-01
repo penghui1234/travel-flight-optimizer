@@ -15,15 +15,18 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
+from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from flask import (
-    Blueprint, flash, g, jsonify, redirect, render_template, request, url_for,
+    Blueprint, flash, g, jsonify, redirect, render_template, request, send_file,
+    url_for,
 )
 
 from pipeline.constraint_schema import ConstraintParamError, normalize_constraint_params
@@ -31,6 +34,7 @@ from pipeline.constraints import ConstraintIR
 from pipeline.domains import get_active_pack
 from pipeline.resources import Resource, ResourceSet
 from pipeline.rule_store import (
+    RULE_SOURCES,
     JsonFileRuleStore,
     ProfileNotFoundError,
     RuleNotFoundError,
@@ -38,6 +42,8 @@ from pipeline.rule_store import (
     S3JsonRuleStore,
     detect_conflicts,
 )
+# 规则库导入的全有或全无预检需要与 create_rule 相同的字段契约(同项目内复用)。
+from pipeline.rule_store import _validate_rule_payload
 from pipeline.rule_templates import (
     RULE_TEMPLATES,
     SlotValidationError,
@@ -227,18 +233,96 @@ def rule_delete(rid):
     return redirect(url_for("rule_platform.rules_page"))
 
 
-# ─── 模板管理(只读) ──────────────────────────────────────────────────────────
+# ─── 规则库导入/导出(JSON 全量,全有或全无) ────────────────────────────────────
 
-@rule_platform_bp.route("/templates")
-def templates_page():
-    rules = get_rule_store().list_rules()
-    usage: dict[str, int] = {}
-    for record in rules:
-        usage[record["template_id"]] = usage.get(record["template_id"], 0) + 1
-    return render_template(
-        "templates.html", templates=RULE_TEMPLATES.values(), usage=usage,
-        active_page="templates",
+# 导入允许携带的字段;id/history/时间戳由存储层重新生成,来源非法时回退「页面新建」。
+_IMPORT_FIELDS = (
+    "template_id", "template_version", "slot_values", "kind", "weight",
+    "label", "desc", "population", "source", "status",
+)
+
+
+@rule_platform_bp.route("/rules/export")
+def rules_export():
+    """导出全量规则为 JSON(无损往返:slot_values 含嵌套结构,不用 xlsx)。"""
+    store = get_rule_store()
+    payload = {
+        "version": 1,
+        "domain": store.domain,
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "rules": [
+            {key: record.get(key) for key in _IMPORT_FIELDS}
+            for record in store.list_rules()
+        ],
+    }
+    body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    filename = "rules-export-" + datetime.now(timezone.utc).strftime("%Y%m%d") + ".json"
+    return send_file(
+        io.BytesIO(body), download_name=filename, as_attachment=True,
+        mimetype="application/json",
     )
+
+
+def _validate_import_item(item: Any, index: int) -> dict[str, Any]:
+    """校验并归一化一条导入规则(模板/槽位门/渲染终裁);非法抛 RuleStoreError。"""
+    if not isinstance(item, dict):
+        raise RuleStoreError("条目必须是对象")
+    data = {key: item[key] for key in _IMPORT_FIELDS if key in item}
+    if not data.get("label"):
+        data["label"] = (data.get("desc") or "")[:30] or f"导入规则 {index + 1}"
+    if data.get("source") not in RULE_SOURCES:
+        data["source"] = "页面新建"
+    data["status"] = "pending"  # 导入一律进待审核,治理路径统一
+    _validate_rule_payload(data)
+    template = get_template(data["template_id"], version=data.get("template_version"))
+    data["slot_values"] = template.validate_slots(data.get("slot_values") or {})
+    # 终裁:与页面新建/LLM 提取同一道门,确保参数可求解。
+    render_constraint(
+        data["template_id"], data["slot_values"],
+        rule_id="import-check", kind=data["kind"], weight=data.get("weight", 0),
+        description=data["label"], source=data["source"],
+        template_version=data.get("template_version"),
+    )
+    return data
+
+
+@rule_platform_bp.route("/rules/import", methods=["POST"])
+@_handle_store_errors
+def rules_import():
+    """导入 JSON 规则库:全有或全无(任一条目非法则整体拒绝),进待审核。"""
+    file = request.files.get("file")
+    if not file or not file.filename:
+        flash("请选择要导入的 JSON 文件", "error")
+        return redirect(url_for("rule_platform.rules_page"))
+    try:
+        payload = json.loads(file.read().decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        flash(f"导入失败：文件不是合法 JSON：{exc}", "error")
+        return redirect(url_for("rule_platform.rules_page"))
+    items = payload.get("rules") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        flash("导入失败：文件中没有 rules 数组", "error")
+        return redirect(url_for("rule_platform.rules_page"))
+
+    normalized: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for index, item in enumerate(items):
+        try:
+            normalized.append(_validate_import_item(item, index))
+        except STORE_ERRORS as exc:
+            label = (item.get("label") or item.get("desc") or "")[:20] if isinstance(item, dict) else ""
+            errors.append(f"rules[{index}]{('「' + label + '」') if label else ''}:{exc}")
+    if errors:
+        flash("导入失败，未写入任何规则：" + "；".join(errors[:5])
+              + (f" 等 {len(errors)} 处" if len(errors) > 5 else ""), "error")
+        return redirect(url_for("rule_platform.rules_page"))
+
+    store = get_rule_store()
+    user = _current_user()
+    for data in normalized:
+        store.create_rule(data, created_by=user)
+    flash(f"已导入 {len(normalized)} 条规则（状态：待审核），请在「审核中心」处理", "success")
+    return redirect(url_for("rule_platform.review_center_page"))
 
 
 # ─── 档案管理 ────────────────────────────────────────────────────────────────
@@ -486,13 +570,11 @@ def _trial_baseline() -> list[ConstraintIR]:
 
 @rule_platform_bp.route("/review")
 def review_center_page():
+    """审核中心(单审):待审核单队列,通过即生效。存量 recheck 规则自然回落本队列。"""
     store = get_rule_store()
-    pending = [
-        r for r in store.list_rules(status="pending") if r.get("recheck") != "pending"
-    ]
-    rechecks = [r for r in store.list_rules(status="pending") if r.get("recheck") == "pending"]
+    pending = store.list_rules(status="pending")
     return render_template(
-        "review_center.html", pending=pending, rechecks=rechecks,
+        "review_center.html", pending=pending,
         templates=RULE_TEMPLATES, active_page="review",
     )
 
@@ -544,18 +626,11 @@ def review_trial(rid):
 @rule_platform_bp.route("/review/<rid>/approve", methods=["POST"])
 @_handle_store_errors
 def review_approve(rid):
-    get_rule_store().update_rule(rid, {"recheck": "pending"}, user=_current_user())
-    flash("已通过一审:进入「待双人复核」,复核确认后生效", "success")
-    return redirect(url_for("rule_platform.review_center_page"))
-
-
-@rule_platform_bp.route("/review/<rid>/confirm", methods=["POST"])
-@_handle_store_errors
-def review_confirm(rid):
+    """单审通过:直接生效并进入常驻规则库,选用档案的任务自动继承。"""
     get_rule_store().update_rule(
         rid, {"status": "active", "recheck": "done"}, user=_current_user(),
     )
-    flash("复核确认完成:规则标记「已复核」并生效", "success")
+    flash("已通过：规则已生效并进入常驻规则库", "success")
     return redirect(url_for("rule_platform.review_center_page"))
 
 

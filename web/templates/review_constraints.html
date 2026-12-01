@@ -23,7 +23,10 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
 .chip-src-upload { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
 .chip-cov-ok { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
 .chip-cov-miss { background: #f8fafc; color: #94a3af; border-color: #e2e8f0; }
+.chip-unfit { background: #fff7ed; color: #9a3412; border-color: #fdba74; cursor: help; }
 .cov-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.unfit-banner { border: 1px solid #fdba74; background: #fff7ed; border-radius: 8px;
+                padding: 10px 14px; margin-bottom: 14px; font-size: 0.84rem; color: #9a3412; }
 /* 行状态(原型:通过绿底 / 退回灰底删除线 / 停用灰底) */
 .row-approved td { background: #f0fdf4; }
 .row-rejected td { background: #fafafa; color: #9ca3af; text-decoration: line-through; }
@@ -61,6 +64,13 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
 } %}
 {% set present_types = constraints | map(attribute='type') | list %}
 {% set covered = type_labels | select('in', present_types) | list %}
+{% set unfit_ns = namespace(count=0) %}
+{% for c in constraints %}
+  {% set p = c.get('params', {}) or {} %}
+  {% if p.get('confidence') == 'low' or p.get('validation_note') %}
+    {% set unfit_ns.count = unfit_ns.count + 1 %}
+  {% endif %}
+{% endfor %}
 <div class="card">
   <h2>核对规则（共 {{ constraints|length }} 条）</h2>
   <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:14px">
@@ -68,6 +78,10 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
     行级操作：勾选「启用」参与/退出本轮求解，「通过 / 编辑 / 退回」逐条处理，「删除」从本轮清单移除；
     软约束优先级可直接修改。核对无误后点击底部「确认」。
   </p>
+
+  {% if unfit_ns.count %}
+  <div class="unfit-banner">⚠ <b>{{ unfit_ns.count }} 条规则未能完全自动适配</b>（行内标注「未适配」）。请人工确认处理方式：通过 = 按近似语义执行；退回/删除 = 不执行，并列入结果页「需人工处理」清单。</div>
+  {% endif %}
 
   <div style="margin-bottom:6px">
     <b style="font-size:0.84rem">标准约束类型覆盖：{{ covered|length }}/{{ type_labels|length }}</b>
@@ -100,7 +114,12 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
             <td><span class="chip" style="background:#f5f3ff;color:#5b21b6;border-color:#ede9fe">{{ labels.get(t, t) }}</span></td>
             <td>
               <span id="descview_{{ idx }}">{{ c.get('description', '') }}</span>
-              <div style="color:#9ca3af;font-size:0.74rem;margin-top:3px">来源:{{ src or '规则表提取' }}</div>
+              <div style="color:#9ca3af;font-size:0.74rem;margin-top:3px">来源:{{ src or '规则表提取' }}
+                {% set p = c.get('params', {}) or {} %}
+                {% if p.get('confidence') == 'low' or p.get('validation_note') %}
+                <span class="chip chip-unfit" title="{{ p.get('validation_note') or '提取置信度低，按近似语义映射' }}">未适配</span>
+                {% endif %}
+              </div>
             </td>
             <td>
               {% if src == '页面新建' %}<span class="chip chip-src-page">页面新建</span>

@@ -27,8 +27,7 @@
 <div class="list-head">
   <div>
     <h2>审核中心</h2>
-    <div class="muted">待审核 {{ pending|length }} 条 · 待双人复核 {{ rechecks|length }} 条 ·
-      一审通过标记「待复核」(不直接生效),第二名审核人复核确认后标记「已复核」并生效</div>
+    <div class="muted">待审核 {{ pending|length }} 条 · 通过后成为常驻规则并生效，选用档案的任务自动继承 · 建议先试算再审核</div>
   </div>
 </div>
 
@@ -51,7 +50,7 @@
       <div class="rule-sub">
         {% set t = templates.get(r.template_id) %}
         模板:{% if t %}{{ t.name }}{% else %}<span style="color:#b91c1c">模板已失效({{ r.template_id }})</span>{% endif %}
-        · {{ r.created_at }} · 建议先试算再审核
+        · {{ r.created_at }} · 通过即生效
       </div>
       <div class="trial-box" id="trial-{{ r.rule_id }}" hidden></div>
     </div>
@@ -62,32 +61,6 @@
       </form>
       <button type="button" class="btn btn-danger-ghost btn-sm"
               onclick="confirmReject('{{ r.rule_id }}')">退回修改</button>
-    </div>
-  </div>
-  {% endfor %}
-</div>
-{% endif %}
-
-{% if rechecks %}
-<h3 style="margin:6px 0 10px;font-size:0.98rem">待双人复核({{ rechecks|length }})</h3>
-<div class="review-list">
-  {% for r in rechecks %}
-  <div class="card rule-card">
-    <div class="rule-main">
-      <div class="rule-desc">{{ r.desc }}</div>
-      <div class="rule-meta">
-        {% if r.source == '页面新建' %}<span class="chip chip-src-page">页面新建</span>
-        {% else %}<span class="chip chip-src-upload">默认规则</span>{% endif %}
-        {% if r.kind == 'hard' %}<span class="chip chip-hard">硬约束</span>
-        {% else %}<span class="chip chip-soft">软约束 · 权重 {{ r.weight }}</span>{% endif %}
-        <span class="chip chip-recheck-wait">待复核</span>
-      </div>
-      <div class="rule-sub">治理要求:需第二名审核人复核确认(maker-checker)</div>
-    </div>
-    <div class="review-actions">
-      <form method="post" action="/review/{{ r.rule_id }}/confirm">
-        <button class="btn btn-success btn-sm" type="submit">复核确认</button>
-      </form>
     </div>
   </div>
   {% endfor %}
