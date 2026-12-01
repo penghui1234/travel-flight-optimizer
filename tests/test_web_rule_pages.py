@@ -445,6 +445,24 @@ def test_task_entry_falls_back_when_none_unfinished(client, monkeypatch):
     assert "/session/" not in resp.headers["Location"]
 
 
+def test_download_streams_csv_bytes_with_bom(client, monkeypatch):
+    """CSV 下载必须二进制透传(BOM 不丢):Excel 打开中文不乱码的前提。"""
+    payload = b"\xef\xbb\xbf" + "人员ID,舱位\nP001,Y\n".encode("utf-8")
+
+    class _S3DLStub:
+        def get_object(self, **kwargs):
+            return {"Body": io.BytesIO(payload)}
+
+    monkeypatch.setattr(web_app, "s3", _S3DLStub())
+    monkeypatch.setattr(web_app, "_load_s3_json",
+                        lambda key: {"session_id": SID, "owner_sub": "someone"})
+    resp = client.get(f"/session/{SID}/download/solution.csv")
+    assert resp.status_code == 200
+    assert resp.data == payload
+    assert resp.data.startswith(b"\xef\xbb\xbf")
+    assert resp.headers["Content-Type"].startswith("application/octet-stream")
+
+
 # ─── 任务审核页:冻结层合并 + 冲突裁决 ─────────────────────────────────────────
 
 def _stub_sfn_noop(monkeypatch):

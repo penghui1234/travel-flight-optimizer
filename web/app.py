@@ -963,8 +963,10 @@ def download(sid, filename):
     try:
         obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/{filename}")
         content = obj["Body"].read()
+        # 必须用 octet-stream 让 LWA/API Gateway 按二进制透传:
+        # text/csv 会被按文本重编码,UTF-8 BOM 在传输中丢失,Excel 打开中文乱码。
         return send_file(io.BytesIO(content), download_name=filename,
-                         as_attachment=True, mimetype="text/csv")
+                         as_attachment=True, mimetype="application/octet-stream")
     except ClientError:
         flash("文件尚未生成", "error")
         return redirect(url_for("result", sid=sid))
