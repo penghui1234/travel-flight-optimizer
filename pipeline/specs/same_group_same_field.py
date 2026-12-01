@@ -26,4 +26,8 @@ SPEC = ConstraintSpec(
     name="same_group_same_field",
     validate=_validate,
     compile_handler="_handle_same_group_same_field",
+    prompt_material={
+        "order": 3,
+        "example": '{"group_by":"属地城市","target_field":"flight_pair.口岸"}',
+    },
 )

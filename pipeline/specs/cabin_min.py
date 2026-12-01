@@ -27,4 +27,9 @@ SPEC = ConstraintSpec(
     name="cabin_min",
     validate=_validate,
     compile_handler="_handle_cabin_min",
+    prompt_material={
+        "order": 5,
+        "example": '{"if":{"职级":["VIP1","VIP2"]},"min_cabin":"C"}',
+        "contract_note": 'min_cabin 只能是 F/C/Y',
+    },
 )

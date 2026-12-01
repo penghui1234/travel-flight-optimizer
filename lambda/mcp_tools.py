@@ -31,6 +31,7 @@ from pipeline.resource_schema import (
     ResourceValidationError,
     normalize_resources_document,
 )
+from pipeline.specs._prompt import build_param_hints
 
 
 _LOG_PREVIEW_CHARS = 2000
@@ -561,63 +562,11 @@ def _validate_constraints_validated(data):
     return None
 
 
-# Keep this table aligned with pipeline/constraint_schema.py and
-# skills/extract-constraints/SKILL.md.  These are recovery examples, not a
-# second validator: the validator remains the single source of truth.
-_CONSTRAINT_PARAM_HINTS = {
-    "must_attend": (
-        '{"filter":{"出席意向":"出席","国际交通":"公司安排"}}'
-    ),
-    "same_group_same_assignment": (
-        '{"group_by":"户籍号","target":"flight_pair"}'
-    ),
-    "same_group_same_field": (
-        '{"group_by":"属地城市","target_field":"flight_pair.口岸"}'
-    ),
-    "cabin_eligibility": (
-        '{"person_field":"可乘坐舱位",'
-        '"mapping":{"头等舱":["F","C"],"商务舱":["C","Y"],"经济舱":["Y"]}}'
-    ),
-    "cabin_min": (
-        '{"if":{"职级":["VIP1","VIP2"]},"min_cabin":"C"}'
-    ),
-    "capacity": (
-        '{"target":"flight","by_cabin":true}'
-    ),
-    "capacity_ratio": (
-        '{"target":"flight","by_cabin":true,"max_ratio":0.8}'
-    ),
-    "pool_capacity_with_tolerance": (
-        '{"pool_by":["口岸","批次"],"tolerance":10}'
-    ),
-    "forbidden_for_subset": (
-        '{"resource_filter":{"是否廉航":true},'
-        '"exception":{"属地城市_in":[]},"weight":200}'
-    ),
-    "prefer_match": (
-        '{"prefer":"口岸城市=属地城市","group_by":"属地城市","weight":100}'
-    ),
-    "prefer_attr_window": (
-        '{"direction":"去程","field":"抵达",'
-        '"window":["12:00","18:00"],"weight":80}'
-    ),
-    "linked_assignment": (
-        '{"follower":{"身份":"员工"},"leader":{"身份":"ABO"},'
-        '"link_field":"属地城市","fallback_field":"城市群"}'
-    ),
-    "nearest_port": (
-        '{"metric":"综合","weight":1}'
-    ),
-    "connection_required": (
-        '{"missing_is_hard":true}；不得添加 from、to、city_pair 等字段'
-    ),
-    "avoid_backtracking": (
-        '{"weight":100}'
-    ),
-    "y_only_port_fallback": (
-        '{"group_by":"属地城市"}'
-    ),
-}
+# 纠错提示由 pipeline/specs 注册表生成(各 spec 的 prompt_material),
+# 与提取 Harness 系统提示词同出一源,无需再手工对齐
+# pipeline/constraint_schema.py 与 skills/extract-constraints/SKILL.md。
+# 这些是恢复示例,不是第二个校验器:校验器仍是唯一事实源。
+_CONSTRAINT_PARAM_HINTS = build_param_hints()
 
 
 def _constraint_write_error(parsed, error):

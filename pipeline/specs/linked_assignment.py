@@ -28,4 +28,8 @@ SPEC = ConstraintSpec(
     name="linked_assignment",
     validate=_validate,
     compile_handler="_handle_linked_assignment",
+    prompt_material={
+        "order": 12,
+        "example": '{"follower":{"身份":"员工"},"leader":{"身份":"ABO"},"link_field":"属地城市","fallback_field":"城市群"}',
+    },
 )

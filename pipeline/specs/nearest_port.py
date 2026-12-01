@@ -24,4 +24,9 @@ SPEC = ConstraintSpec(
     name="nearest_port",
     validate=_validate,
     compile_handler="_handle_nearest_port",
+    prompt_material={
+        "order": 13,
+        "example": '{"metric":"综合","weight":1}',
+        "contract_note": 'metric 只能是 价格/耗时/综合',
+    },
 )

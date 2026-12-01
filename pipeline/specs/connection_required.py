@@ -23,4 +23,10 @@ SPEC = ConstraintSpec(
     name="connection_required",
     validate=_validate,
     compile_handler="_handle_connection_required",
+    prompt_material={
+        "order": 14,
+        "example": '{"missing_is_hard":true}',
+        "contract_note": '只能有 missing_is_hard，禁止 from、to、city_pair、city_from、city_to',
+        "hint_note": '不得添加 from、to、city_pair 等字段',
+    },
 )
