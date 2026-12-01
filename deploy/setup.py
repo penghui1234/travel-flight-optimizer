@@ -613,6 +613,56 @@ def _litellm_api_key_permissions() -> list[dict]:
     return permissions
 
 
+# Bedrock 推理配置文件的地理前缀。模型 ID 以这些前缀开头时视为推理配置文件，
+# 其余视为普通 Foundation Model ID。
+_INFERENCE_PROFILE_PREFIXES = {
+    "us", "eu", "apac", "jp", "au", "ca", "sa", "me", "af", "us-gov", "global",
+}
+
+
+def _bedrock_model_permissions() -> list[dict]:
+    """Harness 执行角色的 Bedrock 模型调用权限（INSTALL-cn 12.4）。
+
+    按 provider=bedrock 的提取/校验模型精确授权，不使用 Resource: "*"：
+    推理配置文件授权区域 inference-profile ARN 与区域 foundation-model ARN；
+    global. 配置文件额外授权无区域 foundation-model ARN；
+    普通模型只授权区域 foundation-model ARN。
+    同时授予非流式与流式 Action，覆盖 Converse 和 ConverseStream。
+    """
+    resources = []
+    for name in (f"{PROJECT}ExtractConstraints", f"{PROJECT}ValidateConstraints"):
+        settings = _harness_settings(name)
+        if settings["provider"] != "bedrock":
+            continue
+        model = settings["model"]
+        prefix, _, base_model = model.partition(".")
+        if prefix in _INFERENCE_PROFILE_PREFIXES:
+            resources.append(
+                f"arn:aws:bedrock:{REGION}:{ACCOUNT}:inference-profile/{model}"
+            )
+            resources.append(
+                f"arn:aws:bedrock:{REGION}::foundation-model/{base_model}"
+            )
+            if prefix == "global":
+                resources.append(
+                    f"arn:aws:bedrock:::foundation-model/{base_model}"
+                )
+        else:
+            resources.append(
+                f"arn:aws:bedrock:{REGION}::foundation-model/{model}"
+            )
+    if not resources:
+        return []
+    return [{
+        "Effect": "Allow",
+        "Action": [
+            "bedrock:InvokeModel",
+            "bedrock:InvokeModelWithResponseStream",
+        ],
+        "Resource": list(dict.fromkeys(resources)),
+    }]
+
+
 def _ensure_role(role_name: str, service_principal: str) -> bool:
     """创建角色（如不存在），并始终确保信任策略正确。"""
     created = False
@@ -1052,6 +1102,7 @@ def setup_iam() -> None:
         ],
          "Resource": f"arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:memory/{PROJECT}*"},
         *_litellm_api_key_permissions(),
+        *_bedrock_model_permissions(),
     ])
 
     _put_role_policy(HARNESS_ROLE_NAME, "agentcore-runtime-observability", [
@@ -1613,6 +1664,7 @@ def setup_gateway(mcp_lambda_arn: str, harness_ids: dict[str, str]) -> str:
         ],
          "Resource": f"arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:memory/{PROJECT}*"},
         *_litellm_api_key_permissions(),
+        *_bedrock_model_permissions(),
     ])
     return gateway_arn
 
