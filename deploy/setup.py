@@ -43,6 +43,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -59,6 +60,13 @@ from botocore.model import StringShape, StructureShape
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "deploy" / "config.json"
+
+# 提取提示词契约由 pipeline/specs 注册表生成(单一事实源);本脚本以
+# `python deploy/setup.py` 方式运行时仓库根不在 sys.path,需先补路径。
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from pipeline.specs._prompt import build_canonical_contract, build_type_enumeration
 
 
 def _load_deployed_config() -> dict:
@@ -442,28 +450,10 @@ def _harness_model_config(name: str) -> dict:
     return {"liteLlmModelConfig": config}
 
 
-# Single source of truth for the Extract Harness contract.  Keep this text in
-# sync with pipeline/constraint_schema.py and skills/extract-constraints/SKILL.md.
-_EXTRACT_CANONICAL_CONTRACT = r'''
-固定约束 params 契约（只能使用下列字段；不要翻译、改名或添加字段；可省略的字段使用示例默认值）：
-- must_attend: {"filter":{"出席意向":"出席","国际交通":"公司安排"}}
-- same_group_same_assignment: {"group_by":"户籍号","target":"flight_pair"}
-- same_group_same_field: {"group_by":"属地城市","target_field":"flight_pair.口岸"}
-- cabin_eligibility: {"person_field":"可乘坐舱位","mapping":{"头等舱":["F","C"],"商务舱":["C","Y"],"经济舱":["Y"]}}；mapping 值只能是 F/C/Y 数组
-- cabin_min: {"if":{"职级":["VIP1","VIP2"]},"min_cabin":"C"}；min_cabin 只能是 F/C/Y
-- capacity: {"target":"flight","by_cabin":true}
-- capacity_ratio: {"target":"flight","by_cabin":true,"max_ratio":0.8}；max_ratio 必须在 0..1
-- pool_capacity_with_tolerance: {"pool_by":["口岸","批次"],"tolerance":10}；tolerance 必须非负
-- forbidden_for_subset: {"resource_filter":{"是否廉航":true},"exception":{"属地城市_in":[]},"weight":200}；resource_filter 只能是 是否廉航=true
-- prefer_match: {"prefer":"口岸城市=属地城市","group_by":"属地城市","weight":100}；prefer 只能是该值或“同属地城市尽量同航班”
-- prefer_attr_window: {"direction":"去程","field":"抵达","window":["12:00","18:00"],"weight":80}；direction 只能是 去程/回程
-- linked_assignment: {"follower":{"身份":"员工"},"leader":{"身份":"ABO"},"link_field":"属地城市","fallback_field":"城市群"}
-- nearest_port: {"metric":"综合","weight":1}；metric 只能是 价格/耗时/综合
-- connection_required: {"missing_is_hard":true}；只能有 missing_is_hard，禁止 from、to、city_pair、city_from、city_to
-- avoid_backtracking: {"weight":100}
-- y_only_port_fallback: {"group_by":"属地城市"}；group_by 只能是 属地城市/城市群
-允许的 params 元数据只有 confidence、tolerance_sign、validation_note；业务字段必须留在 description，不能塞进 params。
-'''.strip()
+# Extract Harness 契约的唯一事实源是 pipeline/specs 注册表(各 spec 的
+# prompt_material);此处由注册表生成,与 mcp_tools 的纠错提示同出一源。
+# skills/extract-constraints/SKILL.md 是同一契约的文档镜像。
+_EXTRACT_CANONICAL_CONTRACT = build_canonical_contract()
 
 _KIND_SEMANTICS = (
     "\n\nkind 语义规则：主句含必须/不得/不可/禁止时才使用 hard；主句含尽量/优先/避免时使用 soft。"
@@ -479,9 +469,7 @@ _EXTRACT_SYSTEM_PROMPT = (
     "在内存中识别全部原子化要求，经过契约检查后调用一次 cyts-mcp-tools-target___write_extraction(kind=constraints)写入。"
     "最终 data 必须是顶层对象 {constraints:[...]}，不是数组；每条规则必须包含 id、kind、type、params、description、source，"
     "且不得添加 requirement、notes、category 或其他规则对象字段。kind 只能是 hard/soft；"
-    "type 只能是 must_attend、same_group_same_assignment、same_group_same_field、cabin_eligibility、cabin_min、capacity、"
-    "capacity_ratio、pool_capacity_with_tolerance、forbidden_for_subset、prefer_match、prefer_attr_window、"
-    "linked_assignment、nearest_port、connection_required、avoid_backtracking、y_only_port_fallback。\n\n"
+    "type 只能是 " + build_type_enumeration() + "。\n\n"
     + _EXTRACT_CANONICAL_CONTRACT
     + _KIND_SEMANTICS
     + "\n\n数据源推理原则：先列出规则中的业务概念、数据字段和候选指标，再用字段名、样例值、其他规则和资源结构验证映射。"

@@ -28,4 +28,9 @@ SPEC = ConstraintSpec(
     name="prefer_match",
     validate=_validate,
     compile_handler="_handle_prefer_match",
+    prompt_material={
+        "order": 10,
+        "example": '{"prefer":"口岸城市=属地城市","group_by":"属地城市","weight":100}',
+        "contract_note": 'prefer 只能是该值或“同属地城市尽量同航班”',
+    },
 )

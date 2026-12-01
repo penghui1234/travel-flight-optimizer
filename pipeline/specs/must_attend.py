@@ -25,4 +25,8 @@ SPEC = ConstraintSpec(
     name="must_attend",
     validate=_validate,
     compile_handler="_handle_must_attend",
+    prompt_material={
+        "order": 1,
+        "example": '{"filter":{"出席意向":"出席","国际交通":"公司安排"}}',
+    },
 )

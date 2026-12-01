@@ -27,4 +27,9 @@ SPEC = ConstraintSpec(
     name="capacity_ratio",
     validate=_validate,
     compile_handler="_handle_capacity_ratio",
+    prompt_material={
+        "order": 7,
+        "example": '{"target":"flight","by_cabin":true,"max_ratio":0.8}',
+        "contract_note": 'max_ratio 必须在 0..1',
+    },
 )

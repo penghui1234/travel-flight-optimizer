@@ -33,4 +33,9 @@ SPEC = ConstraintSpec(
     name="cabin_eligibility",
     validate=_validate,
     compile_handler="_handle_cabin_eligibility",
+    prompt_material={
+        "order": 4,
+        "example": '{"person_field":"可乘坐舱位","mapping":{"头等舱":["F","C"],"商务舱":["C","Y"],"经济舱":["Y"]}}',
+        "contract_note": 'mapping 值只能是 F/C/Y 数组',
+    },
 )

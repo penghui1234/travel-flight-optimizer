@@ -24,4 +24,9 @@ SPEC = ConstraintSpec(
     name="pool_capacity_with_tolerance",
     validate=_validate,
     compile_handler="_handle_pool_capacity_with_tolerance",
+    prompt_material={
+        "order": 8,
+        "example": '{"pool_by":["口岸","批次"],"tolerance":10}',
+        "contract_note": 'tolerance 必须非负',
+    },
 )
