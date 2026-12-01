@@ -1822,10 +1822,19 @@ def _build_web_zip(zip_path: Path) -> None:
         shutil.copy(web_dir / "app.py", tmp / "app.py")
         shutil.copy(web_dir / "run.sh", tmp / "run.sh")
         os.chmod(tmp / "run.sh", 0o755)
+        shutil.copy(web_dir / "rule_platform.py", tmp / "rule_platform.py")
         shutil.copytree(web_dir / "templates", tmp / "templates")
         (tmp / "pipeline").mkdir()
         (tmp / "pipeline" / "__init__.py").write_text("", encoding="utf-8")
-        shutil.copy(ROOT / "pipeline" / "resource_schema.py", tmp / "pipeline" / "resource_schema.py")
+        # web 页面依赖的 pipeline 模块(规则平台/资源校验/注册表/领域包)
+        for name in [
+            "resource_schema.py", "resources.py", "constraints.py",
+            "constraint_schema.py", "rule_store.py", "rule_templates.py",
+            "domain_pack.py",
+        ]:
+            shutil.copy(ROOT / "pipeline" / name, tmp / "pipeline" / name)
+        shutil.copytree(ROOT / "pipeline" / "specs", tmp / "pipeline" / "specs")
+        shutil.copytree(ROOT / "pipeline" / "domains", tmp / "pipeline" / "domains")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for file_path in tmp.rglob("*"):
                 if file_path.is_file():
@@ -1839,8 +1848,17 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
     web_files_hash = _files_fingerprint([
         web_dir / "app.py",
         web_dir / "run.sh",
+        web_dir / "rule_platform.py",
         web_dir / "templates",
         ROOT / "pipeline" / "resource_schema.py",
+        ROOT / "pipeline" / "resources.py",
+        ROOT / "pipeline" / "constraints.py",
+        ROOT / "pipeline" / "constraint_schema.py",
+        ROOT / "pipeline" / "rule_store.py",
+        ROOT / "pipeline" / "rule_templates.py",
+        ROOT / "pipeline" / "domain_pack.py",
+        ROOT / "pipeline" / "specs",
+        ROOT / "pipeline" / "domains",
     ])
     env = {
         "BUCKET": BUCKET,
