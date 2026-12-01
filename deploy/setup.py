@@ -1810,6 +1810,21 @@ def _setup_web_role(sm_arn: str) -> str:
     return WEB_ROLE_ARN
 
 
+def _web_packaged_files() -> list[Path]:
+    """Web Lambda 需要打包的仓库文件清单(app/rule_platform/pipeline 全量)。
+
+    app.py 顶层导入 rule_platform,rule_platform 依赖 pipeline 的
+    rule_store/rule_templates/domains/specs 等模块,必须全量入包,
+    否则 Lambda 启动即 ModuleNotFoundError。
+    """
+    pipeline_files = (
+        list((ROOT / "pipeline").glob("*.py"))
+        + sorted((ROOT / "pipeline" / "specs").glob("*.py"))
+        + sorted((ROOT / "pipeline" / "domains").glob("*.py"))
+    )
+    return [ROOT / "web" / "app.py", ROOT / "web" / "rule_platform.py", *pipeline_files]
+
+
 def _build_web_zip(zip_path: Path) -> None:
     web_dir = ROOT / "web"
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1820,12 +1835,19 @@ def _build_web_zip(zip_path: Path) -> None:
             LAMBDA_ARCHITECTURE,
         )
         shutil.copy(web_dir / "app.py", tmp / "app.py")
+        shutil.copy(web_dir / "rule_platform.py", tmp / "rule_platform.py")
         shutil.copy(web_dir / "run.sh", tmp / "run.sh")
         os.chmod(tmp / "run.sh", 0o755)
         shutil.copytree(web_dir / "templates", tmp / "templates")
         (tmp / "pipeline").mkdir()
-        (tmp / "pipeline" / "__init__.py").write_text("", encoding="utf-8")
-        shutil.copy(ROOT / "pipeline" / "resource_schema.py", tmp / "pipeline" / "resource_schema.py")
+        for file_path in _web_packaged_files():
+            if file_path.parent.name == "web":
+                continue  # web 顶层文件已单独复制
+            if file_path.parent.name in ("specs", "domains"):
+                (tmp / "pipeline" / file_path.parent.name).mkdir(exist_ok=True)
+                shutil.copy(file_path, tmp / "pipeline" / file_path.parent.name / file_path.name)
+            else:
+                shutil.copy(file_path, tmp / "pipeline" / file_path.name)
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for file_path in tmp.rglob("*"):
                 if file_path.is_file():
@@ -1837,10 +1859,9 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
     role_arn = _setup_web_role(sm_arn)
     web_dir = ROOT / "web"
     web_files_hash = _files_fingerprint([
-        web_dir / "app.py",
         web_dir / "run.sh",
         web_dir / "templates",
-        ROOT / "pipeline" / "resource_schema.py",
+        *_web_packaged_files(),
     ])
     env = {
         "BUCKET": BUCKET,
@@ -1850,6 +1871,10 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
         "COGNITO_REGION": REGION,
         "COGNITO_USER_POOL_ID": cognito_info.get("user_pool_id", ""),
         "COGNITO_CLIENT_ID": cognito_info.get("client_id", ""),
+        "COGNITO_DOMAIN": cognito_info.get("domain", ""),
+        # CloudFront 域名在 setup_web 之后才知道:首次部署取上次写入的
+        # config.json,首次部署留空时页面登录跳转回退请求 Host。
+        "WEB_ORIGIN": DEPLOYED_CONFIG.get("cloudfront_url", ""),
         "DEFAULT_ADMIN_EMAIL": DEFAULT_ADMIN_EMAIL,
         "AWS_LAMBDA_EXEC_WRAPPER": "/opt/bootstrap",
         "AWS_LWA_PORT": "8000",
@@ -2174,20 +2199,27 @@ def setup_api_gateway(web_lambda_arn: str, cognito_info: dict[str, str]) -> dict
 
     routes = apigw.get_routes(ApiId=api_id).get("Items", [])
     route_target = f"integrations/{integration_id}"
-    route = next((item for item in routes if item.get("RouteKey") == "ANY /{proxy+}"), None)
-    route_kwargs = {
-        "ApiId": api_id,
-        "RouteKey": "ANY /{proxy+}",
-        "Target": route_target,
-        "AuthorizationType": "JWT",
-        "AuthorizerId": authorizer_id,
-    }
-    if route:
-        apigw.update_route(ApiId=api_id, RouteId=route["RouteId"], **{
-            key: value for key, value in route_kwargs.items() if key != "ApiId"
-        })
-    else:
-        apigw.create_route(**route_kwargs)
+    # JWT 只压 JSON API;浏览器页面不带 Authorization 头,catch-all 在网关放行,
+    # 由 Flask before_request 做 Cookie 鉴权与 /login 跳转(等效强度,UX 可登录)。
+    route_specs = [
+        {
+            "RouteKey": "ANY /api/{proxy+}",
+            "Target": route_target,
+            "AuthorizationType": "JWT",
+            "AuthorizerId": authorizer_id,
+        },
+        {
+            "RouteKey": "ANY /{proxy+}",
+            "Target": route_target,
+            "AuthorizationType": "NONE",
+        },
+    ]
+    for spec in route_specs:
+        existing = next((item for item in routes if item.get("RouteKey") == spec["RouteKey"]), None)
+        if existing:
+            apigw.update_route(ApiId=api_id, RouteId=existing["RouteId"], **spec)
+        else:
+            apigw.create_route(ApiId=api_id, **spec)
 
     options_route = next((item for item in routes if item.get("RouteKey") == "OPTIONS /{proxy+}"), None)
     options_kwargs = {
@@ -2242,6 +2274,36 @@ def _cloudfront_oac() -> str:
     return response["OriginAccessControl"]["Id"]
 
 
+def _cloudfront_default_behavior() -> dict:
+    """默认行为 → API Gateway(Flask 服务端页面)。
+
+    静态 SPA 已退役,默认入口不再指向 S3。动态页面禁用缓存;
+    转发查询串、登录 Cookie(cyts_token)与 Flask 会话 Cookie(session,flash 用)
+    及 API 所需请求头。
+    """
+    return {
+        "TargetOriginId": "api-gateway",
+        "ViewerProtocolPolicy": "redirect-to-https",
+        "AllowedMethods": {
+            "Quantity": 7,
+            "Items": ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
+            "CachedMethods": {"Quantity": 2, "Items": ["GET", "HEAD"]},
+        },
+        "Compress": True,
+        "ForwardedValues": {
+            "QueryString": True,
+            # QueryString=true 时 schema 必填;空列表即不按具体键拆分缓存
+            "QueryStringCacheKeys": {"Quantity": 0, "Items": []},
+            "Headers": {"Quantity": 3, "Items": ["Authorization", "Content-Type", "Origin"]},
+            "Cookies": {
+                "Forward": "whitelist",
+                "WhitelistedNames": {"Quantity": 2, "Items": ["cyts_token", "session"]},
+            },
+        },
+        "MinTTL": 0, "DefaultTTL": 0, "MaxTTL": 0,
+    }
+
+
 def _cloudfront_config(
     api_endpoint: str,
     oac_id: str,
@@ -2288,15 +2350,7 @@ def _cloudfront_config(
                 },
             ],
         },
-        "DefaultCacheBehavior": {
-            "TargetOriginId": "s3-static",
-            "ViewerProtocolPolicy": "redirect-to-https",
-            "AllowedMethods": {"Quantity": 2, "Items": ["GET", "HEAD"],
-                               "CachedMethods": {"Quantity": 2, "Items": ["GET", "HEAD"]}},
-            "Compress": True,
-            "ForwardedValues": {"QueryString": False, "Cookies": {"Forward": "none"}},
-            "MinTTL": 0, "DefaultTTL": 300, "MaxTTL": 86400,
-        },
+        "DefaultCacheBehavior": _cloudfront_default_behavior(),
         "CacheBehaviors": {
             "Quantity": 1,
             "Items": [{
@@ -2317,7 +2371,6 @@ def _cloudfront_config(
                 "MinTTL": 0, "DefaultTTL": 0, "MaxTTL": 0,
             }],
         },
-        "DefaultRootObject": "index.html",
         "PriceClass": "PriceClass_100",
         "ViewerCertificate": {"CloudFrontDefaultCertificate": True},
         "Restrictions": {"GeoRestriction": {"RestrictionType": "none", "Quantity": 0}},
@@ -2342,6 +2395,17 @@ def _cloudfront_update_config(current_config: dict, api_endpoint: str, oac_id: s
         if origin_config is not None:
             # AWS documents 30 seconds as the default when this value is absent.
             origin_config.setdefault("OriginReadTimeout", 30)
+
+    # 默认入口收敛到 Flask(API Gateway);/api/* 行为保持原样。
+    # 以现有默认行为为底打补丁:update 必须回传 CloudFront 返回的全部字段,
+    # 只覆盖目标源/方法/转发/TTL;去掉与 ForwardedValues 互斥的托管策略 ID。
+    default_behavior = dict(config.get("DefaultCacheBehavior") or {})
+    default_behavior.update(_cloudfront_default_behavior())
+    default_behavior.pop("CachePolicyId", None)
+    default_behavior.pop("OriginRequestPolicyId", None)
+    config["DefaultCacheBehavior"] = default_behavior
+    # CloudFront 要求字段存在:置空串即「无默认根对象」。
+    config["DefaultRootObject"] = ""
 
     return config
 
@@ -2415,6 +2479,7 @@ def setup_cloudfront(api_endpoint: str) -> dict[str, str]:
 
 
 def configure_cognito_redirect(cognito_info: dict[str, str], web_origin: str) -> None:
+    # 静态 SPA 已退役:回调与登出地址只保留 Flask 服务端页面的托管 UI 流程。
     cognito.update_user_pool_client(
         UserPoolId=cognito_info["user_pool_id"],
         ClientId=cognito_info["client_id"],
@@ -2424,63 +2489,29 @@ def configure_cognito_redirect(cognito_info: dict[str, str], web_origin: str) ->
         AllowedOAuthFlows=["code"],
         AllowedOAuthScopes=["openid", "email", "profile"],
         SupportedIdentityProviders=["COGNITO"],
-        CallbackURLs=[f"{web_origin}/"],
-        LogoutURLs=[f"{web_origin}/"],
+        CallbackURLs=[f"{web_origin}/auth/callback"],
+        LogoutURLs=[f"{web_origin}/login"],
     )
 
 
-def upload_static_frontend(web_origin: str, cognito_info: dict[str, str], distribution_id: str) -> None:
-    static_dir = ROOT / "web" / "static"
-    config = {
-        "api_base_url": web_origin,
-        "cognito_domain": cognito_info["domain"],
-        "cognito_region": REGION,
-        "cognito_client_id": cognito_info["client_id"],
-        "cognito_user_pool_id": cognito_info["user_pool_id"],
-        "redirect_uri": f"{web_origin}/",
-    }
-    static_files = [
-        path for path in static_dir.rglob("*")
-        if path.is_file() and path.name != "app-config.json"
-    ]
-    static_config = {
-        "files_hash": _files_fingerprint(static_files),
-        "config": config,
-        "distribution_id": distribution_id,
-    }
-    static_changed, static_hash = _fingerprint_changed(
-        "static_frontend", "app", static_config
-    )
-    if not static_changed:
-        print("✓ Static frontend unchanged, skip upload and invalidation")
+def _sync_web_origin_env(web_origin: str, cognito_info: dict[str, str]) -> None:
+    """setup_web 执行时 CloudFront 域名未知;CloudFront 就绪后回填 WEB_ORIGIN。"""
+    current = lam.get_function_configuration(FunctionName=WEB_FUNCTION_NAME)
+    env = current.get("Environment", {}).get("Variables", {})
+    if env.get("WEB_ORIGIN") == web_origin:
         return
-
-    s3.put_object(
-        Bucket=WEB_BUCKET,
-        Key="app-config.json",
-        Body=json.dumps(config, ensure_ascii=False, indent=2),
-        ContentType="application/json",
-        CacheControl="no-cache",
+    env["WEB_ORIGIN"] = web_origin
+    env.setdefault("COGNITO_DOMAIN", cognito_info.get("domain", ""))
+    lam.update_function_configuration(
+        FunctionName=WEB_FUNCTION_NAME,
+        Environment={"Variables": env},
     )
-    content_types = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css"}
-    for file_path in static_dir.rglob("*"):
-        if not file_path.is_file() or file_path.name == "app-config.json":
-            continue
-        key = str(file_path.relative_to(static_dir)).replace(os.sep, "/")
-        s3.upload_file(
-            str(file_path), WEB_BUCKET, key,
-            ExtraArgs={"ContentType": content_types.get(file_path.suffix, "application/octet-stream")},
-        )
-    try:
-        cloudfront.create_invalidation(
-            DistributionId=distribution_id,
-            InvalidationBatch={"Paths": {"Quantity": 1, "Items": ["/*"]},
-                               "CallerReference": str(time.time_ns())},
-        )
-    except ClientError as exc:
-        print(f"  CloudFront 缓存刷新失败（可稍后手动刷新）: {exc}")
-    _record_fingerprint("static_frontend", "app", static_hash)
-    print(f"✓ Static frontend uploaded: s3://{WEB_BUCKET}/")
+    print(f"✓ Web Lambda WEB_ORIGIN 已回填: {web_origin}")
+
+
+# 静态 SPA 已退役:不再上传 web/static 到 S3,CloudFront 默认行为直接指向
+# API Gateway(Flask 服务端页面)。S3 web bucket 与存量文件保留不动,
+# 仅不再被 CloudFront 默认行为引用;「static_frontend」指纹不再更新。
 
 
 # ─── Main ──────────────────────────────────────────────────────────────────────
@@ -2536,9 +2567,7 @@ def main() -> None:
     cloudfront_info = setup_cloudfront(api_info["endpoint"])
     cloudfront_url = cloudfront_info["domain"]
     configure_cognito_redirect(cognito_info, cloudfront_url)
-    upload_static_frontend(
-        cloudfront_url, cognito_info, cloudfront_info["distribution_id"]
-    )
+    _sync_web_origin_env(cloudfront_url, cognito_info)
 
     config = {
         "region": REGION,
