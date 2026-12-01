@@ -435,7 +435,7 @@ tbody tr:hover { background: #f8fafc; }
     <main>
       <!-- 工作台:新建任务上传 + 历史任务(对应 index.html / renderHome) -->
       <section id="page-dashboard"></section>
-      <!-- 任务流:解析→规则审核→资源确认→求解→结果(对应 session/review/result 页;顺序以状态机为准) -->
+      <!-- 任务流:解析→资源确认→规则审核→求解→结果(对应 session/review/result 页) -->
       <section id="page-task" hidden></section>
       <!-- 规则管理:规则列表(对应旧原型规则列表) -->
       <section id="page-rules" hidden></section>
@@ -1275,9 +1275,9 @@ function startTask() {
   // 模拟提取进度:解析 → 大模型规则提取 → 资源就绪
   later(() => {
     if (!state.task || state.task.id !== id) return;
-    state.task.stage = 'constraints';
-    markHistory(id, 'review_constraints');
-    toast('数据准备完成,请核对规则');
+    state.task.stage = 'resources';
+    markHistory(id, 'review_resources');
+    toast('数据准备完成,请核对资源');
     renderApp();
   }, 3000);
 }
@@ -1333,8 +1333,8 @@ function deleteHistory(id) {
 /* =========================================================
  * 六、任务流程页:步骤条 + 五个阶段
  * ========================================================= */
-const FLOW_STEPS = ['上传与解析', '规则审核', '资源确认', '求解分配', '查看结果'];
-const STAGE_INDEX = { extracting: 0, constraints: 1, resources: 2, failed: 1, solving: 3, result: 4, finished: 4 };
+const FLOW_STEPS = ['上传与解析', '资源确认', '规则审核', '求解分配', '查看结果'];
+const STAGE_INDEX = { extracting: 0, resources: 1, constraints: 2, failed: 2, solving: 3, result: 4, finished: 4 };
 
 function renderTask() {
   const t = state.task;
@@ -1416,7 +1416,7 @@ function resumeFailedTask() {
   renderApp();
 }
 
-/* --- 阶段 3:资源确认(对应 review_resources 页;规则审核之后) --- */
+/* --- 阶段 2:资源确认(对应 review_resources 页) --- */
 function stageResources(t, m) {
   const R = RESOURCES[t.domain];
   const stats = t.domain === 'flight'
@@ -1518,14 +1518,13 @@ function addPerson() {
 function confirmResources() {
   const t = state.task;
   const alive = t.resources.filter(p => !p._deleted).length;
-  t.stage = 'solving';
-  t.solveState = 'idle';
-  markHistory(t.id, 'solving');
-  toast(`资源已确认(${alive} 条${taskMeta().resName}数据),可以开始求解`);
+  t.stage = 'constraints';
+  markHistory(t.id, 'review_constraints');
+  toast(`资源已确认(${alive} 条${taskMeta().resName}数据),请核对规则`);
   renderApp();
 }
 
-/* --- 阶段 2:规则审核(对应 review_constraints 页;合并模板规则与提取规则) --- */
+/* --- 阶段 3:规则审核(对应 review_constraints 页;合并模板规则与提取规则) --- */
 function mergedConstraints(t) {
   // 全量规则库中已生效的规则(默认规则 + 页面新建)都会合并进任务审核页,来源标签区分
   const pageRules = rules[t.domain]
@@ -1645,7 +1644,8 @@ function stageConstraints(t, m) {
           : '规则B14「长住客尽量安排高楼层」表述模糊,已按软约束(权重 40)处理,请确认。'}</li></ul>
       </div>
       <div style="margin-top:18px;display:flex;gap:10px">
-        <button class="btn btn-success" onclick="confirmConstraints()">确认规则,核对资源</button>
+        <button class="btn btn-success" onclick="confirmConstraints()">确认规则,开始求解</button>
+        <button class="btn-ghost" onclick="backToResources()">返回资源确认</button>
       </div>
     </div>`;
 }
@@ -1742,12 +1742,15 @@ function deleteConstraint(idx) {
   });
 }
 
+function backToResources() { state.task.stage = 'resources'; renderApp(); }
+
 function confirmConstraints() {
   const t = state.task;
   const ok = state._merged.filter(c => c.review !== 'rejected' && c.enabledInRun !== false).length;
-  t.stage = 'resources';
-  markHistory(t.id, 'review_resources');
-  toast(`规则已确认(${ok} 条参与求解),请核对资源`);
+  t.stage = 'solving';
+  t.solveState = 'idle';
+  markHistory(t.id, 'solving');
+  toast(`规则已确认(${ok} 条参与求解),可以开始求解`);
   renderApp();
 }
 
