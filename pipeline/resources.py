@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 
+from .domains import get_active_pack as _get_active_pack
 from .resource_schema import normalize_resources_document
 
 
@@ -88,19 +89,11 @@ def save_resources(rs: ResourceSet, path: Path) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-CABIN_ORDER = {"F": 0, "C": 1, "Y": 2}
-CABIN_NAMES = ["F", "C", "Y"]
-DEFAULT_CABIN_MAPPING = {
-    "头等舱": ["F", "C", "Y"],
-    "头等": ["F", "C", "Y"],
-    "F": ["F", "C", "Y"],
-    "商务舱": ["C", "Y"],
-    "商务": ["C", "Y"],
-    "C": ["C", "Y"],
-    "经济舱": ["Y"],
-    "经济": ["Y"],
-    "Y": ["Y"],
-}
+# 舱位体系是领域特异内容,事实源在领域包(pipeline/domains/flight.py);
+# 此处按部署默认领域在导入期绑定(一个部署实例一个默认领域),对外名称不变。
+CABIN_ORDER = _get_active_pack().cabin_order
+CABIN_NAMES = list(_get_active_pack().cabin_names)
+DEFAULT_CABIN_MAPPING = _get_active_pack().cabin_mapping
 
 
 def allowed_cabins(person: Resource, mapping: dict[str, list[str]] | None = None) -> list[str]:
@@ -129,10 +122,14 @@ def resolve_cabin(person: Resource) -> str:
 
 
 def build_units(persons: list[Resource]) -> list[Unit]:
-    """Group persons into scheduling units by 户籍号."""
+    """Group persons into scheduling units by 户籍号.
+
+    分组键由领域包给出(航班域 = 户籍号),内核不硬编码字段名。
+    """
+    group_key = _get_active_pack().unit_group_key
     groups: dict[str, list[Resource]] = {}
     for p in persons:
-        key = p.attrs.get("户籍号", p.id)
+        key = p.attrs.get(group_key, p.id)
         groups.setdefault(key, []).append(p)
 
     units = []
@@ -158,10 +155,15 @@ def build_units(persons: list[Resource]) -> list[Unit]:
 
 
 def filter_active_persons(persons: list[Resource]) -> list[Resource]:
-    """Keep only people who must be scheduled (出席 + 公司安排)."""
+    """Keep only people who must be scheduled (出席 + 公司安排).
+
+    活跃口径由领域包给出(航班域 = 出席意向:出席 且 国际交通:公司安排,
+    即 must_attend 的结构层语义),内核不硬编码字段名与取值。
+    """
+    criteria = _get_active_pack().active_filter
     result = []
     for p in persons:
         a = p.attrs
-        if a.get("出席意向") == "出席" and a.get("国际交通") == "公司安排":
+        if all(a.get(key) == value for key, value in criteria.items()):
             result.append(p)
     return result

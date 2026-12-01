@@ -1286,14 +1286,24 @@ def _zip_lambda(
                 zf.writestr("pipeline/__init__.py", "")
                 for file_path in extra_files:
                     if file_path.suffix == ".py":
-                        if file_path.name != "__init__.py":
+                        # specs/ 与 domains/ 子包保持目录结构(constraint_schema 依赖
+                        # pipeline.specs,resource_schema 依赖 pipeline.domains);
+                        # 子包的 __init__.py 含注册逻辑,必须真实写入。
+                        if file_path.parent.name in ("specs", "domains"):
+                            zf.write(file_path, f"pipeline/{file_path.parent.name}/{file_path.name}")
+                        elif file_path.name != "__init__.py":
                             zf.write(file_path, f"pipeline/{file_path.name}")
                     else:
                         zf.write(file_path, file_path.name)
 
 
 def setup_lambda(_: dict[str, str]) -> str:
-    pipeline_files = list((ROOT / "pipeline").glob("*.py"))
+    # 约束校验已收拢到 pipeline/specs 注册表,两个 Lambda 都需同步打包该子包;
+    # 资源 schema 具体化在 pipeline/domains 领域包(resource_schema 运行期惰性
+    # 导入),domains 子包与 domain_pack.py 同样需同步入包。
+    spec_files = sorted((ROOT / "pipeline" / "specs").glob("*.py"))
+    domain_files = sorted((ROOT / "pipeline" / "domains").glob("*.py"))
+    pipeline_files = list((ROOT / "pipeline").glob("*.py")) + spec_files + domain_files
     lambdas = [
         {
             "name": MCP_FUNCTION_NAME,
@@ -1303,10 +1313,13 @@ def setup_lambda(_: dict[str, str]) -> str:
             "timeout": 900,
             "memory": 512,
             "architecture": LAMBDA_ARCHITECTURE,
-            # mcp_tools 与 Solver 共用 params Schema；仅打包该轻量模块。
+            # mcp_tools 与 Solver 共用 params Schema；仅打包该校验侧(注册表随之入包)。
             "extra": [
                 ROOT / "pipeline" / "constraint_schema.py",
                 ROOT / "pipeline" / "resource_schema.py",
+                ROOT / "pipeline" / "domain_pack.py",
+                *spec_files,
+                *domain_files,
             ],
             "requirements": ["numpy==1.26.4", "pandas==2.2.3", "openpyxl==3.1.5"],
         },

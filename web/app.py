@@ -25,7 +25,17 @@ except ImportError:  # 本地未安装部署时依赖时，保留可编译性；
     jwt = None
 import sys, os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # 供 rule_platform 以顶层模块导入
 from pipeline.resource_schema import ResourceValidationError, normalize_resources_document
+from pipeline.rule_store import ProfileNotFoundError
+from rule_platform import (
+    FREEZE_ERRORS,
+    adjudicated_deletions,
+    frozen_entries_for_merge,
+    get_rule_store,
+    rule_platform_bp,
+    safe_detect_conflicts,
+)
 import io
 import re
 
@@ -81,6 +91,7 @@ user_table = dynamodb.Table(USERS_TABLE)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(32)
+app.register_blueprint(rule_platform_bp)
 _JWKS_CACHE = None
 _JWKS_CACHE_EXPIRES = 0
 
@@ -461,9 +472,29 @@ def delete_session(sid):
     return redirect(url_for("index"))
 
 
+def _frozen_rules_for_session(sid, meta):
+    """任务冻结层:优先读创建时物化的 ruleset_frozen.json;否则按 meta.profile 实时冻结。
+
+    返回 (冻结规则列表, 错误信息或 None)。档案已删除按空冻结层处理;
+    模板失效/槽位非法等按设计绝不静默丢弃,转为页面红色横幅。
+    """
+    frozen_doc = _load_s3_json(f"sessions/{sid}/ruleset_frozen.json")
+    if isinstance(frozen_doc, list):
+        return frozen_doc, None
+    profile = (meta or {}).get("profile")
+    if not profile:
+        return [], None
+    try:
+        return get_rule_store().freeze_ruleset(profile), None
+    except ProfileNotFoundError:
+        return [], f"任务选用的档案「{profile}」已被删除,本任务不含常驻规则"
+    except FREEZE_ERRORS as exc:
+        return [], f"规则库冻结层渲染失败(请到「规则管理」处理失效模板):{exc}"
+
+
 @app.route("/session/<sid>/review/constraints", methods=["GET", "POST"])
 def review_constraints(sid):
-    """人工审核约束：展示 LLM 提取结果，允许表格编辑后提交。"""
+    """人工审核约束：展示 LLM 提取结果 + 规则库已生效规则(冻结层)，允许表格编辑后提交。"""
     review = _load_s3_json(f"sessions/{sid}/review_constraints.json")
     if not review:
         flash("规则数据尚未就绪，请稍后刷新", "error")
@@ -510,14 +541,23 @@ def review_constraints(sid):
 
         constraints = extracted
 
+    # ── 阶段 1b:合并规则库已生效规则(冻结层),来源标签区分;冲突处人工裁决 ──
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    frozen_rules, frozen_error = _frozen_rules_for_session(sid, meta)
+    conflicts = safe_detect_conflicts(frozen_rules, constraints) if frozen_rules else []
+    extracted_count = len(constraints)
+    merged = list(constraints) + frozen_entries_for_merge(frozen_rules)
+
     if request.method == "POST":
         # 从表格提交的数据重建约束 JSON（支持删除 + 启用/禁用 + 软约束权重）
         count = int(request.form.get("constraint_count", 0))
+        # 冲突裁决:「采用档案版本」删提取层行,「采用规则表版本」删冻结层行;只影响本任务。
+        adjudicated = adjudicated_deletions(request.form, conflicts, extracted_count, merged)
         edited_constraints = []
 
         for i in range(count):
             # 跳过被删除的约束
-            if request.form.get(f"deleted_{i}", "0") == "1":
+            if request.form.get(f"deleted_{i}", "0") == "1" or i in adjudicated:
                 continue
             c = {
                 "id": request.form.get(f"id_{i}", ""),
@@ -527,7 +567,7 @@ def review_constraints(sid):
                 "weight": int(request.form.get(f"weight_{i}", 1)),
                 "source": request.form.get(f"source_{i}", ""),
                 # 页面只编辑展示字段，保留 Validator 生成的类型参数。
-                "params": constraints[i].get("params", {}) if i < len(constraints) else {},
+                "params": merged[i].get("params", {}) if i < len(merged) else {},
                 # 复选框未勾选时表单不提交该字段 → enabled=False
                 "enabled": request.form.get(f"enabled_{i}", "") == "1",
             }
@@ -566,7 +606,6 @@ def review_constraints(sid):
                 pass
 
         # 更新 meta
-        meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
         meta["step"] = "reviewing_resources"
         _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
@@ -575,9 +614,11 @@ def review_constraints(sid):
     constraints_json = json.dumps(llm_constraints, ensure_ascii=False, indent=2) if llm_constraints else "{}"
     return render_template("review_constraints.html",
                            sid=sid,
-                           constraints=constraints,
+                           constraints=merged,
                            constraints_json=constraints_json,
-                           validation=llm_constraints.get("validation", {}))
+                           validation=llm_constraints.get("validation", {}),
+                           conflicts=conflicts,
+                           frozen_error=frozen_error)
 
 
 @app.route("/session/<sid>/review/resources", methods=["GET", "POST"])
