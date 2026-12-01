@@ -28,6 +28,8 @@
     .nav-item.nav-active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
     .nav-icon { width: 18px; text-align: center; color: #9ca3af; }
     .nav-active .nav-icon { color: #2563eb; }
+    .nav-badge { margin-left: auto; background: #ef4444; color: #fff; font-size: 0.68rem;
+                 border-radius: 99px; padding: 1px 7px; line-height: 1.4; }
     .main-area { flex: 1; min-width: 0; }
     .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
             padding: 24px; margin-bottom: 24px; }
@@ -76,27 +78,33 @@
     <span class="sub">出行安排管理平台</span>
     {% if g.current_user %}
     <span style="margin-left:auto"></span>
-    <span class="sub" style="opacity:.85">{{ g.current_user.get('email', '') }}</span>
-    {% if g.current_user.get('role') == 'admin' and g.current_user.get('status') == 'active' %}
-    <a href="/admin/users" style="color:#fff;font-size:.78rem;opacity:.85;text-decoration:underline">管理用户</a>
-    {% endif %}
+    <span class="sub" style="opacity:.85">{{ g.current_user.get('email', '') }}({{ '管理员' if g.current_user.get('role') == 'admin' else '用户' }})</span>
     <a href="/logout" style="color:#fff;font-size:.78rem;opacity:.85;text-decoration:underline">退出登录</a>
     {% endif %}
   </div>
 </header>
 <div class="layout">
   <aside class="sidebar">
+    <div class="nav-group">任务</div>
     <a class="nav-item {% if active_page == 'dashboard' %}nav-active{% endif %}" href="/">
       <span class="nav-icon">⊞</span>工作台</a>
+    <a class="nav-item {% if active_page == 'task' %}nav-active{% endif %}" href="/task">
+      <span class="nav-icon">⟳</span>任务流程</a>
     <div class="nav-group">规则平台</div>
     <a class="nav-item {% if active_page == 'rules' %}nav-active{% endif %}" href="/rules">
       <span class="nav-icon">▤</span>规则管理</a>
     <a class="nav-item {% if active_page == 'templates' %}nav-active{% endif %}" href="/templates">
       <span class="nav-icon">▦</span>模板管理</a>
     <a class="nav-item {% if active_page == 'profiles' %}nav-active{% endif %}" href="/profiles">
-      <span class="nav-icon">▣</span>档案管理</a>
+      <span class="nav-icon">▧</span>档案管理</a>
     <a class="nav-item {% if active_page == 'review' %}nav-active{% endif %}" href="/review">
-      <span class="nav-icon">✓</span>审核中心</a>
+      <span class="nav-icon">✓</span>审核中心
+      {% if nav_review_pending %}<span class="nav-badge">{{ nav_review_pending }}</span>{% endif %}</a>
+    {% if g.current_user and g.current_user.get('role') == 'admin' and g.current_user.get('status') == 'active' %}
+    <div class="nav-group">系统</div>
+    <a class="nav-item {% if active_page == 'admin' %}nav-active{% endif %}" href="/admin/users">
+      <span class="nav-icon">⚙</span>用户管理</a>
+    {% endif %}
   </aside>
   <main class="main-area">
     <div class="container">

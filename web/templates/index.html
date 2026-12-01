@@ -4,6 +4,9 @@
 .file-row { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
 .file-row label { min-width: 120px; font-size: 0.88rem; color: #555; }
 .file-row input[type=file] { flex: 1; }
+.form-select { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
+               font-size: 0.86rem; min-width: 180px; font-family: inherit; }
+.muted-sm { color: #94a3b8; font-size: 0.78rem; }
 table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 th { padding: 9px 12px; background: #f8fafc; border-bottom: 2px solid #e2e8f0; color: #64748b; text-align: left; }
 td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
@@ -23,8 +26,16 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
       </div>
     </div>
     <p style="font-size:0.8rem;color:#94a3b8;margin-top:10px">请上传规则表与航班表（Excel 格式）</p>
-    <div style="margin-top:14px">
+    <div style="margin-top:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="btn btn-primary" type="submit">开始</button>
+      <label class="muted-sm" for="taskProfile">规则配置档案</label>
+      <select class="form-select" id="taskProfile" name="profile">
+        <option value="" selected>不使用档案（仅规则表规则）</option>
+        {% for p in profiles %}
+        <option value="{{ p.name }}">{{ p.name }}</option>
+        {% endfor %}
+      </select>
+      <span class="muted-sm">默认不选；选择后按此档案冻结本任务的常驻规则</span>
     </div>
   </form>
 </div>
@@ -53,9 +64,8 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
       </td>
       <td style="white-space:nowrap">
         <a href="/session/{{ s.session_id }}" class="btn btn-primary" style="padding:5px 12px;font-size:0.82rem">查看</a>
-        <form method="post" action="/session/{{ s.session_id }}/delete" style="display:inline" onsubmit="return confirm('确定删除任务 {{ s.session_id }} 及其所有数据吗？此操作不可恢复。')">
-          <button class="btn btn-danger" type="submit" style="padding:5px 12px;font-size:0.82rem;margin-left:4px">删除</button>
-        </form>
+        <button type="button" class="btn btn-danger" style="padding:5px 12px;font-size:0.82rem;margin-left:4px"
+                onclick="confirmDeleteSession('{{ s.session_id }}')">删除</button>
       </td>
     </tr>
     {% endfor %}
@@ -65,4 +75,16 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
   <div style="text-align:center;padding:30px;color:#94a3b8">暂无任务，请上传文件新建任务</div>
   {% endif %}
 </div>
+
+<form id="deleteSessionForm" method="post" style="display:none"></form>
+<script>
+/* 删除任务:居中模态框确认(设计 v3 §3.10,替代浏览器原生 confirm) */
+function confirmDeleteSession(sid) {
+  document.getElementById('deleteSessionForm').action = '/session/' + encodeURIComponent(sid) + '/delete';
+  uiConfirm({
+    title: '删除任务', danger: true, okLabel: '删除', formId: 'deleteSessionForm',
+    message: '确定删除任务 ' + sid + ' 及其所有数据吗?\n此操作不可恢复。'
+  });
+}
+</script>
 {% endblock %}

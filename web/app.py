@@ -473,10 +473,29 @@ def logout():
     return response
 
 
+@app.context_processor
+def _inject_nav_badge():
+    """侧边导航「审核中心」待办角标:待审核(含待复核)规则数。
+
+    存储不可用时静默为 0,不影响页面主流程。
+    """
+    pending = 0
+    try:
+        if getattr(g, "current_user", None):
+            pending = len(get_rule_store().list_rules(status="pending"))
+    except Exception:
+        pending = 0
+    return {"nav_review_pending": pending}
+
+
 @app.route("/")
 def index():
     sessions = _list_sessions(g.current_user)
-    return render_template("index.html", sessions=sessions)
+    try:
+        profiles = get_rule_store().list_profiles()
+    except Exception:
+        profiles = []  # 规则存储不可用时档案下拉为空，不影响工作台主流程
+    return render_template("index.html", sessions=sessions, profiles=profiles)
 
 
 @app.route("/upload", methods=["POST"])
@@ -486,6 +505,15 @@ def upload():
     if not rules_file or not hb_file:
         flash("请同时上传规则表和航班表", "error")
         return redirect(url_for("index"))
+
+    # 规则配置档案(原型工作台「规则配置档案」选择):选用后按档案冻结本任务的常驻规则
+    profile = (request.form.get("profile") or "").strip()
+    if profile:
+        try:
+            get_rule_store().get_profile(profile)
+        except ProfileNotFoundError:
+            flash(f"规则配置档案不存在：{profile}", "error")
+            return redirect(url_for("index"))
 
     sid = uuid.uuid4().hex[:12]
 
@@ -502,17 +530,34 @@ def upload():
     execution_arn = exec_resp["executionArn"]
 
     # 保存 meta
-    _put_s3_json(f"sessions/{sid}/meta.json", {
+    meta = {
         "session_id": sid,
         "owner_sub": g.current_user["sub"],
         "owner_email": g.current_user.get("email", ""),
         "execution_arn": execution_arn,
         "step": "extracting",
         "created_at": exec_resp["startDate"].isoformat(),
-    })
+    }
+    if profile:
+        meta["profile"] = profile
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
     flash("任务已创建，正在准备数据（约 30 秒）…", "info")
     return redirect(url_for("session_status", sid=sid))
+
+
+@app.route("/task")
+def task_entry():
+    """侧边导航「任务流程」入口:跳到最近一个未结束的任务,没有则回工作台。
+
+    未结束 = 非 finished/failed/aborted;done(待确认结果)仍需用户处理,视为未结束。
+    会话列表按创建时间倒序,第一个未结束即最近任务。
+    """
+    for session in _list_sessions(g.current_user):
+        if session.get("step") not in ("finished", "failed", "aborted"):
+            return redirect(url_for("session_status", sid=session["session_id"]))
+    flash("暂无进行中的任务，请在工作台新建任务", "info")
+    return redirect(url_for("index"))
 
 
 @app.route("/session/<sid>")
@@ -531,7 +576,8 @@ def session_status(sid):
                            exec_status=exec_status,
                            step=step,
                            sid=sid,
-                           failure=failure)
+                           failure=failure,
+                           active_page="task")
 
 
 @app.route("/session/<sid>/delete", methods=["POST"])
@@ -709,7 +755,8 @@ def review_constraints(sid):
                            constraints_json=constraints_json,
                            validation=llm_constraints.get("validation", {}),
                            conflicts=conflicts,
-                           frozen_error=frozen_error)
+                           frozen_error=frozen_error,
+                           active_page="task")
 
 
 @app.route("/session/<sid>/review/resources", methods=["GET", "POST"])
@@ -755,7 +802,8 @@ def review_resources(sid):
             flash(f"数据格式有误：{e}", "error")
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
-                                   resources_json=resources_json)
+                                   resources_json=resources_json,
+                                   active_page="task")
 
         try:
             parsed = normalize_resources_document(parsed)
@@ -763,7 +811,8 @@ def review_resources(sid):
             flash(f"资源校验失败：{e}", "error")
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
-                                   resources_json=resources_json)
+                                   resources_json=resources_json,
+                                   active_page="task")
 
         # 审核资源可能很大，不能放进 Step Functions task token 的回调负载。
         # 先将完整文档写入会话 S3 前缀，再仅回传小型控制消息。
@@ -809,7 +858,8 @@ def review_resources(sid):
     return render_template("review_resources.html",
                            sid=sid,
                            llm_resources=llm_resources,
-                           resources_json=resources_json)
+                           resources_json=resources_json,
+                           active_page="task")
 
 
 @app.route("/session/<sid>/result")
@@ -821,7 +871,7 @@ def result(sid):
     # 是否还在等待用户决策（review_decision.json 存在 = 可「重新调整/结束流程」）
     can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
     return render_template("result.html", sid=sid, result=solve_result,
-                           can_decide=can_decide)
+                           can_decide=can_decide, active_page="task")
 
 
 @app.route("/session/<sid>/decide", methods=["POST"])
@@ -1047,6 +1097,7 @@ def admin_users():
         users=_list_user_records(),
         default_admin_email=DEFAULT_ADMIN_EMAIL,
         current_sub=g.current_user.get("sub"),
+        active_page="admin",
     )
 
 

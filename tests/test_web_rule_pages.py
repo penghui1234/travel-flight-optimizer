@@ -4,13 +4,16 @@
 覆盖:规则管理(列表/编辑/删除)、模板管理(只读 + 引用计数)、档案管理
 (新增/重命名/删除/快照保存)、新增规则向导(预览/提交)、审核中心
 (待审核/试算/一审/复核/退回)、任务审核页冻结层合并与冲突裁决、
-模板内嵌 JS 的 node --check 校验。
+工作台档案选择器与上传 meta.profile、任务流程入口 /task、侧边导航
+(管理员项/角标)、模板内嵌 JS 的 node --check 校验。
 
 运行方式(仓库根目录): .venv\\Scripts\\python.exe -m pytest tests/test_web_rule_pages.py
 """
 
 from __future__ import annotations
 
+import datetime
+import io
 import json
 import os
 import re
@@ -311,6 +314,135 @@ def test_review_trial_runs_solver(client, store):
     assert data["sample"] == 4
     assert data["assigned"] == 4
     assert data["status"] in ("OPTIMAL", "FEASIBLE")
+
+
+# ─── 工作台 / 任务流程入口 / 侧边导航(原型对齐) ───────────────────────────────
+
+class _S3ListStub:
+    """工作台列表用:无会话、可上传。"""
+
+    def list_objects_v2(self, **kwargs):
+        return {}
+
+    def upload_fileobj(self, *args, **kwargs):
+        return None
+
+
+def test_index_profile_selector_and_sidebar(client, store, monkeypatch):
+    monkeypatch.setattr(web_app, "s3", _S3ListStub())
+    store.create_profile("标准档")
+    _make_rule(store)  # 待审核 → 审核中心角标
+    resp = client.get("/")
+    assert resp.status_code == 200
+    html = resp.data
+    # 档案选择器(原型工作台「规则配置档案」)
+    assert "规则配置档案".encode() in html
+    assert "标准档".encode() in html
+    assert 'name="profile"'.encode() in html
+    # 侧边导航:任务流程入口 + 用户管理(管理员)+ 审核中心角标
+    assert "任务流程".encode() in html
+    assert "用户管理".encode() in html
+    assert "nav-badge".encode() in html
+    # 删除任务走居中模态框,不再是原生 confirm
+    assert b"return confirm(" not in html
+
+
+def test_sidebar_hides_admin_entry_for_normal_user(client, monkeypatch):
+    def _fake_user():
+        web_app.g.current_user = {
+            "sub": "u2", "email": "user@example.com", "role": "user", "status": "active",
+        }
+        return None
+
+    monkeypatch.setattr(web_app, "_authenticate_request", _fake_user)
+    monkeypatch.setattr(web_app, "s3", _S3ListStub())
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "用户管理".encode() not in resp.data
+
+
+def _stub_upload_aws(monkeypatch):
+    """upload 路由依赖:S3 上传/写 JSON、Step Functions 启动。"""
+
+    class _SfnStub:
+        calls = []
+
+        def start_execution(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "executionArn": "arn:aws:states:cn-north-1:123:execution:cyts-test",
+                "startDate": datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc),
+            }
+
+    written = {}
+    sfn = _SfnStub()
+    monkeypatch.setattr(web_app, "s3", _S3ListStub())
+    monkeypatch.setattr(web_app, "sfn", sfn)
+    monkeypatch.setattr(
+        web_app, "_put_s3_json", lambda key, data: written.__setitem__(key, data)
+    )
+    return written, sfn
+
+
+def _upload_form(profile=""):
+    return {
+        "rules": (io.BytesIO(b"rules"), "rules.xlsx"),
+        "hb": (io.BytesIO(b"hb"), "hb.xlsx"),
+        "profile": profile,
+    }
+
+
+def test_upload_with_profile_records_meta(client, store, monkeypatch):
+    store.create_profile("标准档")
+    written, sfn = _stub_upload_aws(monkeypatch)
+    resp = client.post("/upload", data=_upload_form("标准档"),
+                       content_type="multipart/form-data")
+    assert resp.status_code == 302
+    assert len(sfn.calls) == 1
+    meta = next(v for k, v in written.items() if k.endswith("meta.json"))
+    assert meta["profile"] == "标准档"
+    assert meta["step"] == "extracting"
+
+
+def test_upload_without_profile_omits_meta_key(client, store, monkeypatch):
+    written, sfn = _stub_upload_aws(monkeypatch)
+    resp = client.post("/upload", data=_upload_form(""),
+                       content_type="multipart/form-data")
+    assert resp.status_code == 302
+    assert len(sfn.calls) == 1
+    meta = next(v for k, v in written.items() if k.endswith("meta.json"))
+    assert "profile" not in meta
+
+
+def test_upload_unknown_profile_rejected(client, store, monkeypatch):
+    written, sfn = _stub_upload_aws(monkeypatch)
+    resp = client.post("/upload", data=_upload_form("不存在档"),
+                       content_type="multipart/form-data")
+    # 档案不存在:回工作台,不启动状态机
+    assert resp.status_code == 302
+    assert "/session/" not in resp.headers["Location"]
+    assert sfn.calls == []
+    assert not written
+
+
+def test_task_entry_redirects_to_latest_unfinished(client, monkeypatch):
+    monkeypatch.setattr(web_app, "_list_sessions", lambda user=None: [
+        {"session_id": "s-new", "step": "reviewing_constraints"},
+        {"session_id": "s-old", "step": "finished"},
+    ])
+    resp = client.get("/task")
+    assert resp.status_code == 302
+    assert resp.headers["Location"].endswith("/session/s-new")
+
+
+def test_task_entry_falls_back_when_none_unfinished(client, monkeypatch):
+    monkeypatch.setattr(web_app, "_list_sessions", lambda user=None: [
+        {"session_id": "s1", "step": "finished"},
+        {"session_id": "s2", "step": "failed"},
+    ])
+    resp = client.get("/task")
+    assert resp.status_code == 302
+    assert "/session/" not in resp.headers["Location"]
 
 
 # ─── 任务审核页:冻结层合并 + 冲突裁决 ─────────────────────────────────────────
