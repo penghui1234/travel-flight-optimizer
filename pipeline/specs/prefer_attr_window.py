@@ -37,4 +37,9 @@ SPEC = ConstraintSpec(
     name="prefer_attr_window",
     validate=_validate,
     compile_handler="_handle_prefer_attr_window",
+    prompt_material={
+        "order": 11,
+        "example": '{"direction":"去程","field":"抵达","window":["12:00","18:00"],"weight":80}',
+        "contract_note": 'direction 只能是 去程/回程',
+    },
 )

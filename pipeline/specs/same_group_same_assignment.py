@@ -27,4 +27,8 @@ SPEC = ConstraintSpec(
     name="same_group_same_assignment",
     validate=_validate,
     compile_handler="_handle_same_group_same_assignment",
+    prompt_material={
+        "order": 2,
+        "example": '{"group_by":"户籍号","target":"flight_pair"}',
+    },
 )

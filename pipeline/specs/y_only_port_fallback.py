@@ -27,4 +27,9 @@ SPEC = ConstraintSpec(
     name="y_only_port_fallback",
     validate=_validate,
     compile_handler="_handle_y_only_port_fallback",
+    prompt_material={
+        "order": 16,
+        "example": '{"group_by":"属地城市"}',
+        "contract_note": 'group_by 只能是 属地城市/城市群',
+    },
 )

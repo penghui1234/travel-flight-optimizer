@@ -21,4 +21,8 @@ SPEC = ConstraintSpec(
     name="avoid_backtracking",
     validate=_validate,
     compile_handler="_handle_avoid_backtracking",
+    prompt_material={
+        "order": 15,
+        "example": '{"weight":100}',
+    },
 )

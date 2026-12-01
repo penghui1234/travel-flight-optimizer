@@ -50,4 +50,9 @@ SPEC = ConstraintSpec(
     name="forbidden_for_subset",
     validate=_validate,
     compile_handler="_handle_forbidden_for_subset",
+    prompt_material={
+        "order": 9,
+        "example": '{"resource_filter":{"是否廉航":true},"exception":{"属地城市_in":[]},"weight":200}',
+        "contract_note": 'resource_filter 只能是 是否廉航=true',
+    },
 )

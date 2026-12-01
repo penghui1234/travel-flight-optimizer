@@ -26,4 +26,8 @@ SPEC = ConstraintSpec(
     name="capacity",
     validate=_validate,
     compile_handler="_handle_capacity",
+    prompt_material={
+        "order": 6,
+        "example": '{"target":"flight","by_cabin":true}',
+    },
 )
