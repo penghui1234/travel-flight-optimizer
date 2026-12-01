@@ -9,6 +9,7 @@ Step Functions 编排后端，Flask 负责：
 3. human-in-the-loop 约束/资源审核界面
 4. 查看和下载求解结果
 """
+import csv
 import json
 import uuid
 import time
@@ -862,6 +863,38 @@ def review_resources(sid):
                            active_page="task")
 
 
+def _load_solution_rows(sid, limit=200):
+    """解析 solution.csv 为结果页明细行(原型结果页表格)。
+
+    返回 (rows, total):rows 最多 limit 条;total 为 CSV 总人数。
+    CSV 不存在或解析失败时返回 ([], 0),页面退化为仅统计卡。
+    """
+    try:
+        obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/solution.csv")
+        text = obj["Body"].read().decode("utf-8-sig")
+    except Exception:
+        return [], 0
+    rows = []
+    total = 0
+    for rec in csv.DictReader(io.StringIO(text)):
+        total += 1
+        if len(rows) >= limit:
+            continue
+        cost = sum(
+            int(rec.get(k) or 0)
+            for k in ("去程票价", "去程税费", "回程票价", "回程税费")
+        )
+        rows.append({
+            "person_id": rec.get("人员ID", ""),
+            "port": rec.get("口岸", ""),
+            "cabin": rec.get("舱位", ""),
+            "outbound": rec.get("去程航班", ""),
+            "return": rec.get("回程航班", ""),
+            "cost": cost,
+        })
+    return rows, total
+
+
 @app.route("/session/<sid>/result")
 def result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
@@ -870,8 +903,13 @@ def result(sid):
         return redirect(url_for("session_status", sid=sid))
     # 是否还在等待用户决策（review_decision.json 存在 = 可「重新调整/结束流程」）
     can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
+    assignments: list = []
+    total_persons = 0
+    if solve_result.get("status") != "INFEASIBLE":
+        assignments, total_persons = _load_solution_rows(sid)
     return render_template("result.html", sid=sid, result=solve_result,
-                           can_decide=can_decide, active_page="task")
+                           can_decide=can_decide, assignments=assignments,
+                           total_persons=total_persons, active_page="task")
 
 
 @app.route("/session/<sid>/decide", methods=["POST"])

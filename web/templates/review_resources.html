@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block extra_style %}
-.stat-row { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
-.stat { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 8px; padding: 16px 24px; text-align: center; color: white; min-width: 120px; }
-.stat .num { font-size: 2rem; font-weight: 700; margin-bottom: 4px; }
-.stat .lbl { font-size: 0.85rem; opacity: 0.9; }
+.stat-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+.stat { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+        padding: 14px 22px; text-align: center; min-width: 118px; }
+.stat .num { font-size: 1.7rem; font-weight: 700; color: #2563eb; }
+.stat .lbl { font-size: 0.76rem; color: #64748b; }
 .table-wrap { overflow-x: auto; margin: 16px 0; }
 table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 thead th { background: #f1f5f9; padding: 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
@@ -48,10 +49,10 @@ tbody tr:hover { background: #f8fafc; }
   {% set r = llm_resources.resources %}
   <div class="stat-row">
     <div class="stat"><div class="num">{{ r.person|length }}</div><div class="lbl">人员</div></div>
-    <div class="stat" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);"><div class="num">{{ r.flight|length }}</div><div class="lbl">航班</div></div>
-    <div class="stat" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);"><div class="num">{{ r.flight_pair|length }}</div><div class="lbl">去返程组合</div></div>
-    <div class="stat" style="background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);"><div class="num">{{ r.connection|length }}</div><div class="lbl">中转接驳</div></div>
-    <div class="stat" style="background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);"><div class="num">{{ r.airline|length }}</div><div class="lbl">航空公司</div></div>
+    <div class="stat"><div class="num">{{ r.flight|length }}</div><div class="lbl">航班</div></div>
+    <div class="stat"><div class="num">{{ r.flight_pair|length }}</div><div class="lbl">去返程组合</div></div>
+    <div class="stat"><div class="num">{{ r.connection|length }}</div><div class="lbl">中转接驳</div></div>
+    <div class="stat"><div class="num">{{ r.airline|length }}</div><div class="lbl">航空公司</div></div>
   </div>
 
   <div class="tab-buttons">
@@ -68,7 +69,8 @@ tbody tr:hover { background: #f8fafc; }
       <table>
         <thead>
           <tr>
-            <th style="width:80px">ID</th>
+            <th style="width:80px">人员ID</th>
+            <th>姓名</th>
             <th>城市</th>
             <th>性质</th>
             <th style="width:110px">出席意向</th>
@@ -84,6 +86,7 @@ tbody tr:hover { background: #f8fafc; }
           {% for p in r.person %}
           <tr class="person-row" data-index="{{ loop.index0 }}" data-pid="{{ p.id }}">
             <td><code style="font-size:0.75rem">{{ p.id }}</code></td>
+            <td>{{ p.get('attrs', {}).get('姓名', '') }}</td>
             <td>{{ p.get('attrs', {}).get('属地城市', p.get('attrs', {}).get('城市', '')) }}</td>
             <td>{{ p.get('attrs', {}).get('性质', '') }}</td>
             <td>

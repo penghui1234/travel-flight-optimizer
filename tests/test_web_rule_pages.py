@@ -447,6 +447,67 @@ def test_task_entry_falls_back_when_none_unfinished(client, monkeypatch):
 
 # ─── 任务审核页:冻结层合并 + 冲突裁决 ─────────────────────────────────────────
 
+def _stub_sfn_noop(monkeypatch):
+    class _SfnStub:
+        def describe_execution(self, **kwargs):
+            return {"status": "RUNNING"}
+    monkeypatch.setattr(web_app, "sfn", _SfnStub())
+
+
+def test_session_page_shows_profile_in_task_card(client, store, monkeypatch):
+    _, _ = _fake_session_s3(monkeypatch, store)  # meta 含 profile=标准档
+    _stub_sfn_noop(monkeypatch)
+    resp = client.get(f"/session/{SID}")
+    assert resp.status_code == 200
+    assert "规则配置档案".encode() in resp.data
+    assert "标准档".encode() in resp.data
+    assert "创建时冻结".encode() in resp.data
+
+
+def test_review_constraints_coverage_bar(client, store, monkeypatch):
+    _fake_session_s3(monkeypatch, store)
+    resp = client.get(f"/session/{SID}/review/constraints")
+    assert resp.status_code == 200
+    # 覆盖条:16 类标准约束的 ✓/○ 标记(含冻结层 + 提取层的 capacity_ratio)
+    assert "标准约束类型覆盖".encode() in resp.data
+    assert "chip-cov-ok".encode() in resp.data
+    assert "chip-cov-miss".encode() in resp.data
+    # 行级操作按钮(原型:通过/编辑/退回/删除)
+    for label in (">通过<", ">编辑<", ">退回<", ">删除<"):
+        assert label.encode() in resp.data
+
+
+def test_result_page_renders_assignments_table(client, monkeypatch):
+    csv_text = (
+        "人员ID,口岸,舱位,去程航班,去程票价,去程税费,回程航班,回程票价,回程税费\n"
+        "P001,深圳(PEK),Y,CA1234,1200,90,CA4321,1200,90\n"
+    )
+    objects = {
+        f"sessions/{SID}/solve_result.json": {
+            "status": "OPTIMAL", "num_assigned": 1,
+            "convenience_score": 0, "cost_score": 2580,
+        },
+        f"sessions/{SID}/review_decision.json": {"task_token": "fake-token"},
+    }
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+
+    class _S3ResultStub:
+        def get_object(self, **kwargs):
+            return {"Body": io.BytesIO(csv_text.encode("utf-8"))}
+
+    monkeypatch.setattr(web_app, "s3", _S3ResultStub())
+    resp = client.get(f"/session/{SID}/result")
+    assert resp.status_code == 200
+    # 明细表格行(原型结果页)
+    assert "CA1234".encode() in resp.data
+    assert "CA4321".encode() in resp.data
+    assert "2,580".encode() in resp.data  # 费用=票价+税费×往返
+    assert "已安排人数".encode() in resp.data
+    # 完成任务走居中模态框,不再用原生 confirm
+    assert "完成任务".encode() in resp.data
+    assert b"return confirm(" not in resp.data
+    assert "返回工作台".encode() in resp.data
+
 SID = "testsid01"
 
 

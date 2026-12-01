@@ -1,9 +1,22 @@
 {% extends "base.html" %}
 {% block extra_style %}
-.upload-area { border: 2px dashed #c7d2fe; border-radius: 8px; padding: 24px; background: #f8f9ff; }
-.file-row { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
-.file-row label { min-width: 120px; font-size: 0.88rem; color: #555; }
-.file-row input[type=file] { flex: 1; }
+.upload-area { border: 2px dashed #c7d2fe; border-radius: 8px; padding: 20px; background: #f8f9ff; }
+.drop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.drop-zone { border: 2px dashed #c7d2fe; border-radius: 10px; background: #fff;
+             padding: 26px 18px; text-align: center; cursor: pointer;
+             transition: border-color .15s, background .15s; }
+.drop-zone:hover { border-color: #818cf8; background: #f5f7ff; }
+.drop-zone.drag-over { border-color: #2563eb; background: #eff6ff; }
+.drop-zone.has-file { border-style: solid; border-color: #34d399; background: #f0fdf9; }
+.dz-icon { font-size: 26px; line-height: 1; margin-bottom: 8px; }
+.dz-title { font-size: 0.92rem; font-weight: 600; margin-bottom: 2px; }
+.dz-hint { font-size: 0.78rem; color: #9ca3af; }
+.dz-file { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px;
+           background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;
+           border-radius: 999px; padding: 2px 12px; font-size: 0.8rem; max-width: 100%; }
+.dz-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.dz-clear { border: none; background: none; color: #6b7280; cursor: pointer; font-size: 0.85rem; padding: 0 2px; }
+.dz-clear:hover { color: #b91c1c; }
 .form-select { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
                font-size: 0.86rem; min-width: 180px; font-family: inherit; }
 .muted-sm { color: #94a3b8; font-size: 0.78rem; }
@@ -14,18 +27,32 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
 {% block content %}
 <div class="card">
   <h2>新建分配任务</h2>
-  <form method="post" action="/upload" enctype="multipart/form-data">
+  <form method="post" action="/upload" enctype="multipart/form-data" id="uploadForm">
     <div class="upload-area">
-      <div class="file-row">
-        <label>规则表</label>
-        <input type="file" name="rules" accept=".xlsx" required>
+      <div class="drop-grid">
+        <div class="drop-zone" id="dzRules"
+             onclick="document.getElementById('fileRules').click()"
+             ondragover="dzOver(event,'dzRules')" ondragleave="dzLeave('dzRules')" ondrop="dzDrop(event,'rules')">
+          <div class="dz-icon">📋</div>
+          <div class="dz-title">规则表</div>
+          <div class="dz-hint">拖文件到这里，或点击选择（.xlsx）</div>
+          <div id="dzRulesFile"></div>
+        </div>
+        <div class="drop-zone" id="dzRes"
+             onclick="document.getElementById('fileRes').click()"
+             ondragover="dzOver(event,'dzRes')" ondragleave="dzLeave('dzRes')" ondrop="dzDrop(event,'res')">
+          <div class="dz-icon">📦</div>
+          <div class="dz-title">航班表</div>
+          <div class="dz-hint">拖文件到这里，或点击选择（.xlsx）</div>
+          <div id="dzResFile"></div>
+        </div>
       </div>
-      <div class="file-row">
-        <label>航班表</label>
-        <input type="file" name="hb" accept=".xlsx" required>
-      </div>
+      <input type="file" id="fileRules" name="rules" accept=".xlsx" required style="display:none"
+             onchange="onPickFile('rules', this.files[0])">
+      <input type="file" id="fileRes" name="hb" accept=".xlsx" required style="display:none"
+             onchange="onPickFile('res', this.files[0])">
     </div>
-    <p style="font-size:0.8rem;color:#94a3b8;margin-top:10px">请上传规则表与航班表（Excel 格式）</p>
+    <p style="font-size:0.8rem;color:#94a3b8;margin-top:10px">请上传规则表与航班表（Excel 格式），可直接拖入对应区域。</p>
     <div style="margin-top:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <button class="btn btn-primary" type="submit">开始</button>
       <label class="muted-sm" for="taskProfile">规则配置档案</label>
@@ -78,6 +105,37 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
 
 <form id="deleteSessionForm" method="post" style="display:none"></form>
 <script>
+/* 拖拽上传:拖入/选择后把文件挂到对应 input(随表单提交),可清除 */
+const ZONE = { rules: ['dzRules', 'dzRulesFile', 'fileRules'], res: ['dzRes', 'dzResFile', 'fileRes'] };
+
+function dzOver(ev, zoneId) { ev.preventDefault(); document.getElementById(zoneId).classList.add('drag-over'); }
+function dzLeave(zoneId) { document.getElementById(zoneId).classList.remove('drag-over'); }
+function dzDrop(ev, which) {
+  ev.preventDefault();
+  document.getElementById(ZONE[which][0]).classList.remove('drag-over');
+  const file = ev.dataTransfer.files && ev.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.xlsx?$/i.test(file.name)) { toast('请上传 Excel 文件(.xlsx)'); return; }
+  const input = document.getElementById(ZONE[which][2]);
+  input.files = ev.dataTransfer.files;  // 挂到隐藏 input,随表单一起提交
+  onPickFile(which, file);
+}
+function onPickFile(which, file) {
+  if (!file) return;
+  const [zoneId, fileBox] = ZONE[which];
+  document.getElementById(zoneId).classList.add('has-file');
+  document.getElementById(fileBox).innerHTML =
+    '<span class="dz-file"><span>' + file.name + '</span>' +
+    '<button type="button" class="dz-clear" onclick="dzClear(event,\'' + which + '\')">✕</button></span>';
+}
+function dzClear(ev, which) {
+  ev.stopPropagation();
+  const [zoneId, fileBox, inputId] = ZONE[which];
+  document.getElementById(zoneId).classList.remove('has-file');
+  document.getElementById(fileBox).innerHTML = '';
+  document.getElementById(inputId).value = '';
+}
+
 /* 删除任务:居中模态框确认(设计 v3 §3.10,替代浏览器原生 confirm) */
 function confirmDeleteSession(sid) {
   document.getElementById('deleteSessionForm').action = '/session/' + encodeURIComponent(sid) + '/delete';

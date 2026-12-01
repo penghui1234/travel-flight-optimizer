@@ -38,10 +38,10 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
         </form>
         {% endif %}
         {% if u.status == 'active' and not is_default and not is_self %}
-        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline"
-              onsubmit="return confirm('确定停用 {{ u.email }} 吗？停用后该用户将无法使用系统。')">
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline" id="disable-{{ u.sub }}">
           <input type="hidden" name="action" value="disable">
-          <button class="btn btn-danger btn-sm" type="submit">停用</button>
+          <button type="button" class="btn btn-danger btn-sm"
+                  onclick="confirmUserAction('disable-{{ u.sub }}', '停用用户', '确定停用 {{ u.email }} 吗?\n停用后该用户将无法使用系统。')">停用</button>
         </form>
         {% endif %}
         {% if u.role != 'admin' %}
@@ -50,10 +50,10 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
           <button class="btn btn-primary btn-sm" type="submit">设为管理员</button>
         </form>
         {% elif not is_default and not is_self %}
-        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline"
-              onsubmit="return confirm('确定取消 {{ u.email }} 的管理员权限吗？')">
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline" id="revoke-{{ u.sub }}">
           <input type="hidden" name="action" value="revoke_admin">
-          <button class="btn btn-ghost btn-sm" type="submit">取消管理员</button>
+          <button type="button" class="btn btn-ghost btn-sm"
+                  onclick="confirmUserAction('revoke-{{ u.sub }}', '取消管理员', '确定取消 {{ u.email }} 的管理员权限吗?')">取消管理员</button>
         </form>
         {% endif %}
       </td>
@@ -65,4 +65,10 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
   <div style="text-align:center;padding:30px;color:#94a3b8">暂无用户记录</div>
   {% endif %}
 </div>
+<script>
+/* 停用/取消管理员:居中模态框确认(设计 v3 §3.10,替代浏览器原生 confirm) */
+function confirmUserAction(formId, title, message) {
+  uiConfirm({ title: title, danger: true, okLabel: '确定', formId: formId, message: message });
+}
+</script>
 {% endblock %}

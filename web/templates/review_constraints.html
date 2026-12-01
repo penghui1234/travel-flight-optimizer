@@ -5,14 +5,9 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 thead th { background: #f1f5f9; padding: 12px 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
 tbody td { padding: 10px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
 tbody tr:hover { background: #f8fafc; }
-.badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
-.badge-hard { background: #fee2e2; color: #991b1b; }
-.badge-soft { background: #dcfce7; color: #166534; }
 select, input[type="number"] { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 0.85rem; }
 input[type="number"] { width: 70px; }
 code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8rem; }
-.json-preview { background: #f8f9ff; padding: 16px; border-radius: 6px; border: 1px solid #e0e7ff; margin-top: 20px; }
-.json-preview pre { margin: 0; font-size: 0.8rem; color: #334155; overflow-x: auto; }
 .constraint-section { margin-top: 22px; }
 .constraint-section:first-of-type { margin-top: 0; }
 .constraint-section-header { display: flex; align-items: baseline; gap: 10px; padding: 12px 14px; border-radius: 7px 7px 0 0; border: 1px solid #e2e8f0; border-bottom: none; }
@@ -22,10 +17,20 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
 .constraint-section:not(:first-of-type) .constraint-section-header { background: #f0fdf4; color: #166534; }
 .constraint-section .table-wrap { margin-top: 0; }
 .constraint-empty { text-align: center; color: #94a3b8; padding: 22px; }
-.chip { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 0.72rem; font-weight: 500; margin-left: 6px; }
-.chip-src-page { background: #ede9fe; color: #5b21b6; }
-.chip-src-upload { background: #e0f2fe; color: #075985; }
-.chip-src-extract { background: #f1f5f9; color: #475569; }
+.chip { display: inline-flex; align-items: center; font-size: 0.72rem; line-height: 1;
+        padding: 4px 9px; border-radius: 99px; border: 1px solid transparent; white-space: nowrap; }
+.chip-src-page { background: #ecfdf5; color: #047857; border-color: #d1fae5; }
+.chip-src-upload { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+.chip-cov-ok { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+.chip-cov-miss { background: #f8fafc; color: #94a3af; border-color: #e2e8f0; }
+.cov-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+/* 行状态(原型:通过绿底 / 退回灰底删除线 / 停用灰底) */
+.row-approved td { background: #f0fdf4; }
+.row-rejected td { background: #fafafa; color: #9ca3af; text-decoration: line-through; }
+.row-rejected td:first-child, .row-rejected td:last-child { text-decoration: none; }
+.st-ok { color: #047857; font-size: 0.76rem; white-space: nowrap; }
+.st-back { color: #b45309; font-size: 0.76rem; white-space: nowrap; }
+.st-wait { color: #64748b; font-size: 0.76rem; white-space: nowrap; }
 .conflict-banner { border: 1px solid #fdba74; background: #fff7ed; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px; }
 .conflict-banner h3 { font-size: 0.92rem; color: #9a3412; margin-bottom: 6px; }
 .conflict-pair { display: flex; gap: 12px; align-items: stretch; margin-top: 10px; flex-wrap: wrap; }
@@ -54,11 +59,25 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
   'avoid_backtracking': '避免倒飞',
   'y_only_port_fallback': 'Y舱口岸兜底'
 } %}
+{% set present_types = constraints | map(attribute='type') | list %}
+{% set covered = type_labels | select('in', present_types) | list %}
 <div class="card">
   <h2>核对规则（共 {{ constraints|length }} 条）</h2>
-  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:20px">
-    以下是系统整理出的分配规则。您可以启用或停用某条规则、调整其类型（必须 / 尽量）和优先级，也可删除不需要的规则。核对无误后点击"确认"。
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:14px">
+    大模型从规则表提取的规则，与规则库中已生效的规则（默认规则 + 页面新建）合并展示（来源标签不同）。
+    行级操作：勾选「启用」参与/退出本轮求解，「通过 / 编辑 / 退回」逐条处理，「删除」从本轮清单移除；
+    软约束优先级可直接修改。核对无误后点击底部「确认」。
   </p>
+
+  <div style="margin-bottom:6px">
+    <b style="font-size:0.84rem">标准约束类型覆盖：{{ covered|length }}/{{ type_labels|length }}</b>
+    <span style="font-size:0.76rem;color:#94a3b8">（独立 Validator 复核结果）</span>
+  </div>
+  <div class="cov-bar">
+    {% for t, label in type_labels.items() %}
+    <span class="chip {{ 'chip-cov-ok' if t in present_types else 'chip-cov-miss' }}">{{ '✓' if t in present_types else '○' }} {{ label }}</span>
+    {% endfor %}
+  </div>
 
   {% macro constraint_rows(kind, labels) %}
       {% set ns = namespace(count=0) %}
@@ -67,41 +86,58 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
           {% set ns.count = ns.count + 1 %}
           {% set idx = loop.index0 %}
           {% set t = c.get('type', c.get('category', '未分类')) %}
-          <tr class="constraint-row" data-idx="{{ idx }}">
+          {% set src = c.get('source', '') %}
+          <tr class="constraint-row" data-idx="{{ idx }}" id="row_{{ idx }}">
             <td style="text-align:center;color:#94a3b8">
               {{ loop.index }}
               <input type="hidden" name="id_{{ idx }}" value="{{ c.get('id', 'rule-' ~ loop.index) }}">
               <input type="hidden" name="type_{{ idx }}" value="{{ c.get('type', c.get('category', '未分类')) }}">
-              <input type="hidden" name="description_{{ idx }}" value="{{ c.get('description', '') }}">
+              <input type="hidden" name="description_{{ idx }}" id="desc_{{ idx }}" value="{{ c.get('description', '') }}">
               <input type="hidden" name="source_{{ idx }}" value="{{ c.get('source', '') }}">
               <input type="hidden" name="deleted_{{ idx }}" id="deleted_{{ idx }}" value="0">
             </td>
-            <td style="text-align:center">{{ c.get('id', '') }}</td>
-            <td style="text-align:center">
-              <input type="checkbox" name="enabled_{{ idx }}" value="1"
-                     {% if c.get('enabled', True) %}checked{% endif %}>
-            </td>
-            <td>{{ labels.get(t, t) }}</td>
-            <td>{{ c.get('description', '')|e|replace('数据源字段：', '<br>数据源字段：')|safe }}{% set src = c.get('source', '') %}{% if src == '页面新建' %}<span class="chip chip-src-page">页面新建</span>{% elif src == '默认规则' %}<span class="chip chip-src-upload">默认规则</span>{% elif src %}<span class="chip chip-src-extract">{{ src }}</span>{% endif %}</td>
+            <td><code style="font-size:0.72rem">{{ c.get('id', '') }}</code></td>
+            <td><span class="chip" style="background:#f5f3ff;color:#5b21b6;border-color:#ede9fe">{{ labels.get(t, t) }}</span></td>
             <td>
-              <select name="kind_{{ idx }}">
+              <span id="descview_{{ idx }}">{{ c.get('description', '') }}</span>
+              <div style="color:#9ca3af;font-size:0.74rem;margin-top:3px">来源:{{ src or '规则表提取' }}</div>
+            </td>
+            <td>
+              {% if src == '页面新建' %}<span class="chip chip-src-page">页面新建</span>
+              {% elif src == '默认规则' %}<span class="chip chip-src-upload">默认规则</span>
+              {% else %}<span class="chip chip-src-upload">规则表提取</span>{% endif %}
+            </td>
+            <td style="text-align:center">
+              <input type="checkbox" name="enabled_{{ idx }}" id="enabled_{{ idx }}" value="1"
+                     title="停用后保留在清单中，但不参与本轮求解"
+                     {% if c.get('enabled', True) %}checked{% endif %}
+                     onchange="toggleEnabled({{ idx }})">
+            </td>
+            <td>
+              <select name="kind_{{ idx }}" id="kind_{{ idx }}" onchange="setKind({{ idx }})">
                 <option value="hard" {% if c.get('kind', 'soft') == 'hard' %}selected{% endif %}>必须满足</option>
-                <option value="soft" {% if c.get('kind', 'soft') == 'soft' %}selected{% endif %}>尽量满足</option>
+                <option value="soft" {% if c.get('kind', 'soft') != 'hard' %}selected{% endif %}>尽量满足</option>
               </select>
             </td>
             <td>
               <input type="number" name="weight_{{ idx }}" value="{{ c.get('weight', 10) }}" min="1" max="1000">
             </td>
-            <td style="text-align:center">
-              <button type="button" class="btn-del" title="删除该规则"
-                      onclick="delConstraint({{ idx }})"
-                      style="background:#fee2e2;color:#991b1b;border:none;border-radius:4px;padding:4px 8px;cursor:pointer">删除</button>
+            <td><span class="st-wait" id="st_{{ idx }}">待确认</span></td>
+            <td style="white-space:nowrap">
+              <button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:0.76rem"
+                      onclick="approveRow({{ idx }})">通过</button>
+              <button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:0.76rem"
+                      id="editbtn_{{ idx }}" onclick="editDesc({{ idx }})">编辑</button>
+              <button type="button" class="btn btn-danger-ghost" style="padding:4px 10px;font-size:0.76rem"
+                      onclick="rejectRow({{ idx }})">退回</button>
+              <button type="button" class="btn btn-danger-ghost" style="padding:4px 10px;font-size:0.76rem"
+                      title="从本轮清单删除该条规则" onclick="deleteRow({{ idx }})">删除</button>
             </td>
           </tr>
         {% endif %}
       {% endfor %}
       {% if ns.count == 0 %}
-        <tr><td colspan="8" class="constraint-empty">暂无此类规则</td></tr>
+        <tr class="empty-row"><td colspan="10" class="constraint-empty">暂无此类规则</td></tr>
       {% endif %}
     {% endmacro %}
 
@@ -109,23 +145,25 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
     <section class="constraint-section">
       <div class="constraint-section-header">
         <h3>{{ title }}</h3>
-        <span>{{ note }}</span>
+        <span>{{ note }} · <b id="count-{{ kind }}">…</b> 条</span>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th style="width:40px">#</th>
-              <th style="width:80px">编号</th>
-              <th style="width:60px">启用</th>
-              <th style="width:120px">规则类别</th>
+              <th style="width:36px">#</th>
+              <th style="width:110px">编号</th>
+              <th style="width:96px">规则类别</th>
               <th>说明</th>
-              <th style="width:120px">必须 / 尽量</th>
-              <th style="width:80px">优先级</th>
-              <th style="width:60px">操作</th>
+              <th style="width:96px">来源</th>
+              <th style="width:52px">启用</th>
+              <th style="width:104px">必须 / 尽量</th>
+              <th style="width:72px">优先级</th>
+              <th style="width:76px">状态</th>
+              <th style="width:236px">操作</th>
             </tr>
           </thead>
-          <tbody>{{ constraint_rows(kind, labels) }}</tbody>
+          <tbody id="tbody-{{ kind }}">{{ constraint_rows(kind, labels) }}</tbody>
         </table>
       </div>
     </section>
@@ -169,14 +207,14 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
       <input type="hidden" name="constraint_count" value="{{ constraints|length }}">
 
     <div style="margin-top:20px;display:flex;gap:10px;align-items:center">
-      <button class="btn btn-success" type="submit">确认</button>
-      <a href="/session/{{ sid }}" class="btn" style="background:#e2e8f0;color:#475569">返回</a>
+      <button class="btn btn-success" type="submit">确认规则，核对资源</button>
+      <a href="/session/{{ sid }}" class="btn btn-ghost">返回</a>
     </div>
   </form>
 
   {% if validation.get('issues') %}
   <section style="margin-top:20px;padding:12px 14px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;color:#9a3412;font-size:0.85rem">
-    <h3 style="margin:0 0 8px">待确认的规则描述</h3>
+    <h3 style="margin:0 0 8px">待确认的规则描述（Validator 提示）</h3>
     <ul style="margin:0 0 0 18px;padding:0">
       {% for issue in validation.get('issues', []) %}<li>{{ issue }}</li>{% endfor %}
     </ul>
@@ -184,11 +222,116 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
   {% endif %}
 </div>
 <script>
-function delConstraint(idx) {
-  // 标记删除并隐藏行（提交时后端按 deleted_ 标志过滤）
-  document.getElementById('deleted_' + idx).value = '1';
-  const row = document.querySelector('.constraint-row[data-idx="' + idx + '"]');
-  if (row) row.style.display = 'none';
+/* ── 行级操作(原型:通过/编辑/退回/删除 + 启停 + 类别移动) ── */
+
+function _row(idx) { return document.getElementById('row_' + idx); }
+function _setStatus(idx, cls, text) {
+  const st = document.getElementById('st_' + idx);
+  if (st) { st.className = cls; st.textContent = text; }
 }
+
+/* 通过:绿底标记(视觉确认,提交时随表单) */
+function approveRow(idx) {
+  const row = _row(idx);
+  row.classList.remove('row-rejected');
+  row.classList.add('row-approved');
+  _setStatus(idx, 'st-ok', '✓ 已通过');
+  toast('已通过');
+}
+
+/* 退回:灰底删除线 + 自动停用(不参与本轮求解,提交时 enabled=0) */
+function rejectRow(idx) {
+  const row = _row(idx);
+  row.classList.remove('row-approved');
+  row.classList.add('row-rejected');
+  const en = document.getElementById('enabled_' + idx);
+  if (en) en.checked = false;
+  _setStatus(idx, 'st-back', '已退回');
+  toast('已退回，该规则不参与本轮求解');
+}
+
+/* 启停:保留在清单中,勾掉即不参与本轮求解 */
+function toggleEnabled(idx) {
+  const en = document.getElementById('enabled_' + idx);
+  _setStatus(idx, en.checked ? 'st-wait' : 'st-back', en.checked ? '待确认' : '已停用');
+  toast(en.checked ? '已启用，参与本轮求解' : '已停用：保留在清单中，不参与本轮求解');
+}
+
+/* 编辑描述:行内 input,保存写回隐藏字段(提交时随表单) */
+function editDesc(idx) {
+  const view = document.getElementById('descview_' + idx);
+  const hidden = document.getElementById('desc_' + idx);
+  if (!view || !hidden) return;
+  const btn = document.getElementById('editbtn_' + idx);
+  if (btn.textContent === '保存') {
+    const inp = view.querySelector('input');
+    hidden.value = inp.value;
+    view.textContent = inp.value;
+    btn.textContent = '编辑';
+    toast('规则描述已更新');
+    return;
+  }
+  const cur = hidden.value;
+  view.innerHTML = '';
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.value = cur;
+  inp.className = 'cell-inp';
+  inp.style.cssText = 'min-width:300px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:5px;font-size:0.85rem;width:100%';
+  inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); editDesc(idx); } };
+  view.appendChild(inp);
+  inp.focus();
+  btn.textContent = '保存';
+}
+
+/* 删除:模态确认后标记 deleted_ 并隐藏行(提交时后端过滤,不影响规则库) */
+function deleteRow(idx) {
+  const hidden = document.getElementById('desc_' + idx);
+  const short = (hidden.value || '').slice(0, 30) + ((hidden.value || '').length > 30 ? '…' : '');
+  uiConfirm({
+    title: '删除规则条目', danger: true, okLabel: '删除',
+    message: '确定从本轮清单删除规则「' + short + '」吗?\n删除后不进入本轮求解（不影响规则库）。',
+    onOk: function () {
+      document.getElementById('deleted_' + idx).value = '1';
+      _row(idx).style.display = 'none';
+      _refreshCounts();
+      toast('已删除该规则条目，本轮求解不再考虑');
+    }
+  });
+}
+
+/* 类别变更:把行移动到对应分区 */
+function setKind(idx) {
+  const kind = document.getElementById('kind_' + idx).value;
+  const target = document.getElementById('tbody-' + (kind === 'hard' ? 'hard' : 'soft'));
+  const row = _row(idx);
+  const empty = target.querySelector('.empty-row');
+  if (empty) empty.remove();
+  target.appendChild(row);
+  _refreshCounts();
+  toast(kind === 'hard' ? '已调整为「必须满足」' : '已调整为「尽量满足」');
+}
+
+/* 分区计数与空态 */
+function _refreshCounts() {
+  ['hard', 'soft'].forEach(function (k) {
+    const body = document.getElementById('tbody-' + k);
+    let n = 0;
+    body.querySelectorAll('.constraint-row').forEach(function (r) {
+      if (r.style.display !== 'none') n++;
+    });
+    document.getElementById('count-' + k).textContent = n;
+    let empty = body.querySelector('.empty-row');
+    if (n === 0 && !empty) {
+      const tr = document.createElement('tr');
+      tr.className = 'empty-row';
+      tr.innerHTML = '<td colspan="10" class="constraint-empty">暂无此类规则</td>';
+      body.appendChild(tr);
+    } else if (n > 0 && empty) {
+      empty.remove();
+    }
+  });
+}
+_refreshCounts();
 </script>
 {% endblock %}

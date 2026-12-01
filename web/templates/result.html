@@ -1,30 +1,34 @@
 {% extends "base.html" %}
 {% block extra_style %}
-.result-stats { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
-.stat { background: #f8f9ff; border-radius: 8px; padding: 14px 22px; text-align: center; }
-.stat .num { font-size: 1.8rem; font-weight: 700; color: #6366f1; }
-.stat .lbl { font-size: 0.8rem; color: #64748b; }
+.stat-row { display: flex; gap: 14px; flex-wrap: wrap; margin: 14px 0 18px; }
+.stat { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+        padding: 14px 22px; text-align: center; min-width: 118px; }
+.stat .num { font-size: 1.7rem; font-weight: 700; color: #2563eb; }
+.stat .lbl { font-size: 0.76rem; color: #64748b; }
 .stat.good .num { color: #16a34a; }
+.table-wrap { overflow-x: auto; margin-top: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+thead th { background: #f8fafc; padding: 9px 10px; border-bottom: 2px solid #e2e8f0; color: #64748b; text-align: left; white-space: nowrap; }
+tbody td { padding: 9px 10px; border-bottom: 1px solid #f1f5f9; }
+tbody tr:hover { background: #f8fafc; }
+.diag-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;
+            padding: 14px 16px; color: #7f1d1d; font-size: 0.84rem; margin-top: 14px; }
+.diag-box pre { white-space: pre-wrap; word-break: break-word; font-family: inherit;
+                font-size: 0.78rem; margin-top: 8px; }
+.chip { display: inline-flex; align-items: center; font-size: 0.72rem; line-height: 1;
+        padding: 4px 9px; border-radius: 99px; border: 1px solid #fecaca;
+        background: #fef2f2; color: #b91c1c; white-space: nowrap; }
 {% endblock %}
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
-<div class="card">
-  {% if infeasible %}
-  <h2 style="color:#dc2626">未能完成分配</h2>
-  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">
-    任务编号 <code>{{ sid }}</code> · 当前规则与资源下无法完成航班分配，请调整后重试
-  </p>
-  {% else %}
-  <h2>航班分配已完成</h2>
-  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">任务编号 <code>{{ sid }}</code></p>
-  {% endif %}
-</div>
 
 {% if not infeasible %}
 <div class="card">
-  <div class="result-stats">
+  <h2>航班分配已完成</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">任务编号 <code>{{ sid }}</code></p>
+  <div class="stat-row">
     <div class="stat good">
-      <div class="num">{{ result.num_assigned }}</div>
+      <div class="num">{{ result.num_assigned }}{% if total_persons %}/{{ total_persons }}{% endif %}</div>
       <div class="lbl">已安排人数</div>
     </div>
     <div class="stat">
@@ -32,30 +36,60 @@
       <div class="lbl">出行便利度（越低越好）</div>
     </div>
     <div class="stat">
-      <div class="num">¥{{ result.cost_score }}</div>
+      <div class="num">¥{{ '{:,}'.format(result.cost_score | int) }}</div>
       <div class="lbl">总费用</div>
     </div>
   </div>
 
-  <div style="display:flex;gap:12px;flex-wrap:wrap">
-    <a href="/session/{{ sid }}/download/solution.csv" class="btn btn-success">
-      下载分配明细
-    </a>
-    <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">
-      下载座位统计
-    </a>
+  {% if assignments %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>人员ID</th><th>口岸</th><th>舱位</th><th>去程航班</th><th>回程航班</th><th>费用(元)</th></tr>
+      </thead>
+      <tbody>
+        {% for a in assignments %}
+        <tr>
+          <td><code style="font-size:0.76rem">{{ a.person_id }}</code></td>
+          <td>{{ a.port }}</td>
+          <td>{{ a.cabin }}</td>
+          <td>{{ a.outbound }}</td>
+          <td>{{ a.return }}</td>
+          <td>{{ '{:,}'.format(a.cost) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if total_persons > assignments|length %}
+  <p style="font-size:0.76rem;color:#94a3b8;margin-top:8px">仅展示前 {{ assignments|length }} 条，完整结果请下载分配明细。</p>
+  {% endif %}
+  {% endif %}
+
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:16px">
+    <a href="/session/{{ sid }}/download/solution.csv" class="btn btn-success">下载分配明细（CSV）</a>
+    <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">下载座位统计（CSV）</a>
   </div>
 </div>
 {% endif %}
 
 {% if infeasible %}
 <div class="card">
-  <h3 style="font-size:0.95rem;margin-bottom:8px">不可行原因</h3>
-  <p style="font-size:0.85rem;color:#64748b">{{ result.message }}</p>
-  {% if result.infeasible_reasons %}
-  <pre style="white-space:pre-wrap;font-size:0.82rem;background:#f8fafc;padding:12px;border-radius:6px;margin-top:10px">{{ result.infeasible_reasons }}</pre>
-  {% endif %}
-  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">
+  <h2 style="color:#b91c1c">未能完成分配</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">
+    任务编号 <code>{{ sid }}</code> · 当前规则与资源下无法完成航班分配，请调整后重试
+  </p>
+  <div class="diag-box">
+    {% if result.violated_constraints %}
+    <b>违反的硬规则</b>
+    <div style="margin:8px 0">
+      {% for v in result.violated_constraints %}<span class="chip">{{ v }}</span> {% endfor %}
+    </div>
+    {% endif %}
+    <b>不可行诊断（阻断候选）</b>
+    <pre>{{ result.infeasible_reasons or result.message }}</pre>
+  </div>
+  <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:14px">
     <a href="/session/{{ sid }}/download/solution.csv" class="btn btn-primary">下载未分配结果</a>
     <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">下载座位统计</a>
   </div>
@@ -63,28 +97,37 @@
 {% endif %}
 
 {% if can_decide %}
-<div class="card" style="border-left:4px solid #0f2747">
+<div class="card" style="border-left:4px solid #1d4ed8">
   <h3 style="font-size:0.95rem;margin-bottom:6px">对结果满意吗？</h3>
   <p style="font-size:0.85rem;color:#64748b;margin-bottom:16px">
-    不满意可返回核对规则、调整规则与资源后重新分配；满意则完成任务。
+    不满意可返回核对环节，调整规则与资源后重新分配；满意则完成任务。
   </p>
   <div style="display:flex;gap:12px;flex-wrap:wrap">
     <form method="post" action="/session/{{ sid }}/decide" style="margin:0">
       <input type="hidden" name="action" value="loop">
       <button type="submit" class="btn btn-primary">重新调整</button>
     </form>
-    <form method="post" action="/session/{{ sid }}/decide" style="margin:0"
-          onsubmit="return confirm('确认完成任务？完成后将不能再调整。')">
+    <form method="post" action="/session/{{ sid }}/decide" style="margin:0" id="finishForm">
       <input type="hidden" name="action" value="finish">
-      <button type="submit" class="btn btn-success">完成任务</button>
+      <button type="button" class="btn btn-success" onclick="confirmFinish()">完成任务</button>
     </form>
-    <a href="/" class="btn" style="background:#e2e8f0;color:#475569">返回首页</a>
+    <a href="/" class="btn btn-ghost">返回工作台</a>
   </div>
 </div>
 {% else %}
 <div class="card">
   <p style="font-size:0.85rem;color:#64748b">任务已完成。</p>
-  <a href="/" class="btn" style="background:#e2e8f0;color:#475569">返回首页</a>
+  <a href="/" class="btn btn-ghost">返回工作台</a>
 </div>
 {% endif %}
+
+<script>
+/* 完成任务:居中模态框确认(设计 v3 §3.10,替代浏览器原生 confirm) */
+function confirmFinish() {
+  uiConfirm({
+    title: '完成任务', okLabel: '完成任务', formId: 'finishForm',
+    message: '确认完成任务吗?\n完成后将不能再调整。'
+  });
+}
+</script>
 {% endblock %}

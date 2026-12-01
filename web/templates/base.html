@@ -68,18 +68,27 @@
     .modal-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
                    font-size: 0.88rem; font-family: inherit; }
     .modal-btns { display: flex; justify-content: flex-end; gap: 10px; }
+    /* 顶栏用户胶囊(原型 user-chip) */
+    .user-chip { font-size: 0.75rem; color: #e2e8f0; background: rgba(255,255,255,.1);
+                 border: 1px solid rgba(255,255,255,.18); border-radius: 999px; padding: 3px 11px; }
+    /* Toast(原型:顶部居中黑条,2.2s 消失) */
+    .toast { position: fixed; top: 16px; left: 50%; transform: translate(-50%, -8px);
+             background: #111827; color: #fff; font-size: 0.82rem; padding: 10px 20px;
+             border-radius: 8px; opacity: 0; pointer-events: none;
+             transition: opacity .2s, transform .2s; z-index: 99; }
+    .toast-show { opacity: 1; transform: translate(-50%, 0); }
     {% block extra_style %}{% endblock %}
   </style>
 </head>
 <body>
 <header>
   <div class="container">
-    <h1>航班分配系统</h1>
-    <span class="sub">出行安排管理平台</span>
+    <h1>排班优化平台</h1>
+    <span class="sub">出行资源分配管理系统</span>
     {% if g.current_user %}
     <span style="margin-left:auto"></span>
-    <span class="sub" style="opacity:.85">{{ g.current_user.get('email', '') }}({{ '管理员' if g.current_user.get('role') == 'admin' else '用户' }})</span>
-    <a href="/logout" style="color:#fff;font-size:.78rem;opacity:.85;text-decoration:underline">退出登录</a>
+    <span class="user-chip">{{ g.current_user.get('email', '') }}({{ '管理员' if g.current_user.get('role') == 'admin' else '用户' }})</span>
+    <a href="/logout" style="color:#cbd5e1;font-size:.78rem;text-decoration:none;margin-left:14px">退出登录</a>
     {% endif %}
   </div>
 </header>
@@ -118,7 +127,17 @@
   </main>
 </div>
 <div id="modalRoot"></div>
+<div class="toast" id="toast"></div>
 <script>
+/* Toast:顶部居中黑条,2.2s 自动消失(原型同款)。 */
+let toastTimer = null;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('toast-show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('toast-show'), 2200);
+}
 /* 页面居中模态框:确认框(uiConfirm,OK 时提交指定表单)与任意内容框(openModal)。
    所有危险操作主按钮红色;点击遮罩或「取消」关闭。 */
 function openModal(html) {
@@ -128,13 +147,18 @@ function openModal(html) {
 }
 function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
 function uiConfirm(opts) {
+  window._uiConfirmOk = function () {
+    closeModal();
+    if (opts.onOk) { opts.onOk(); return; }
+    document.getElementById(opts.formId).submit();
+  };
   openModal(
     '<div class="modal-title">' + opts.title + '</div>' +
     '<div class="modal-body">' + opts.message.replace(/\n/g, '<br>') + '</div>' +
     '<div class="modal-btns">' +
     '<button type="button" class="btn-ghost btn" onclick="closeModal()">取消</button>' +
     '<button type="button" class="btn ' + (opts.danger ? 'btn-danger' : 'btn-primary') + '" ' +
-    'onclick="closeModal();document.getElementById(\'' + opts.formId + '\').submit()">' +
+    'onclick="window._uiConfirmOk()">' +
     (opts.okLabel || '确定') + '</button></div>'
   );
 }

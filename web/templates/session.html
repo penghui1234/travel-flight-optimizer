@@ -13,29 +13,50 @@
            border-top-color: #6366f1; border-radius: 50%;
            animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.step.failed { background: #fee2e2; color: #991b1b; font-weight: 600; }
+/* 求解两阶段(原型阶段进度样式) */
+.phase { margin: 14px 0; text-align: left; }
+.phase-head { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 6px; }
+.phase-name { font-weight: 600; }
+.phase-st { color: #94a3af; font-size: 0.76rem; }
+.phase-st.run { color: #2563eb; }
+.bar { height: 8px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: #2563eb; border-radius: 99px;
+           transition: width .25s linear; }
+.bar.indet > i { width: 40%; animation: indet 1.4s ease-in-out infinite alternate; }
+@keyframes indet { from { margin-left: 0; } to { margin-left: 60%; } }
+/* 失败诊断(原型 diag-box) */
+.diag-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px;
+            padding: 14px 16px; color: #7f1d1d; font-size: 0.84rem; margin-top: 14px; text-align: left; }
+.diag-box pre { white-space: pre-wrap; word-break: break-word; font-family: inherit;
+                font-size: 0.78rem; margin-top: 8px; max-height: 260px; overflow: auto; }
 {% endblock %}
 {% block content %}
 
 <div class="steps">
   <div class="step {% if step == 'extracting' %}active{% elif step != 'extracting' %}done{% endif %}">
-    1. 数据准备
+    1. 上传与解析
   </div>
-  <div class="step {% if step == 'review_constraints' %}waiting{% elif step in ['review_resources','solving','done','finished'] %}done{% endif %}">
-    2. 核对规则
+  <div class="step {% if step == 'review_constraints' %}waiting{% elif step == 'failed' %}failed{% elif step in ['review_resources','solving','done','finished'] %}done{% endif %}">
+    2. 规则审核{% if step == 'failed' %}（失败）{% endif %}
   </div>
   <div class="step {% if step == 'review_resources' %}waiting{% elif step in ['solving','done','finished'] %}done{% endif %}">
-    3. 核对资源
+    3. 资源确认
   </div>
   <div class="step {% if step == 'solving' %}active{% elif step in ['done','finished'] %}done{% endif %}">
-    4. 分配航班
+    4. 求解分配
   </div>
   <div class="step {% if step in ['done','finished'] %}done{% endif %}">
     5. 查看结果
   </div>
 </div>
 
-<div class="card">
-  <h2>任务编号 <span style="font-family:monospace;color:#0f2747">{{ sid }}</span></h2>
+<div class="card" style="padding:14px 20px">
+  <span style="font-size:0.85rem;color:#64748b">任务编号
+    <code style="background:#f1f5f9;padding:1px 6px;border-radius:4px">{{ sid }}</code>
+    {% if meta.get('created_at') %} · 创建于 {{ (meta.get('created_at') or '')[:16].replace('T',' ') }}{% endif %}
+    {% if meta.get('profile') %} · 规则配置档案 <b>{{ meta.get('profile') }}</b><span style="font-size:0.76rem;color:#94a3b8">（创建时冻结，切档案不影响本任务）</span>{% endif %}
+  </span>
 </div>
 
 {% if step == 'extracting' %}
@@ -61,8 +82,17 @@
 {% elif step == 'solving' %}
 <div class="card action-card">
   <div class="spinner"></div>
-  <p>正在分配航班…<br>
-     <span style="font-size:0.82rem;color:#64748b">最长约 2 分钟，请稍候</span></p>
+  <p>正在求解分配…<br>
+     <span style="font-size:0.82rem;color:#64748b">最长约 2 分钟，请稍候（页面每 10 秒自动刷新）</span></p>
+  <div class="phase">
+    <div class="phase-head"><span class="phase-name">阶段一：可行性校验（硬规则）</span><span class="phase-st run">进行中</span></div>
+    <div class="bar indet"><i></i></div>
+  </div>
+  <div class="phase">
+    <div class="phase-head"><span class="phase-name">阶段二：成本与便利度优化</span><span class="phase-st">等待</span></div>
+    <div class="bar"><i></i></div>
+  </div>
+  <p style="font-size:0.76rem;color:#94a3b8;margin-top:8px">求解器为确定性 CP-SAT，分两阶段进行；LLM 不直接参与分配</p>
   <script>setTimeout(()=>location.reload(), 10000)</script>
 </div>
 
@@ -79,21 +109,27 @@
 </div>
 
 {% elif step == 'failed' %}
-<div class="card action-card" style="border-left:4px solid #dc2626;text-align:left">
-  <p style="font-size:1.1rem;margin-bottom:16px;color:#dc2626">任务未能完成</p>
-  {% if failure %}
-  <p style="font-size:0.9rem;color:#475569;margin-bottom:8px">
-    失败阶段：{{ failure.get('step', '未知') }}
-  </p>
-  <pre style="white-space:pre-wrap;word-break:break-word;background:#fef2f2;color:#991b1b;padding:12px;border-radius:6px;font-size:0.82rem;max-height:320px;overflow:auto">{{ failure.get('message', '未提供失败原因') }}</pre>
-  {% else %}
-  <p style="font-size:0.9rem;color:#64748b;margin-bottom:16px">
-    未能读取具体失败原因，请检查任务日志。
-  </p>
-  {% endif %}
-  <div style="display:flex;gap:10px;margin-top:16px">
-    <a href="/" class="btn" style="background:#dc2626;color:white">重新开始</a>
-    <button class="btn" style="background:#e2e8f0;color:#475569" onclick="location.reload()">刷新状态</button>
+<div class="card">
+  <h2 style="color:#b91c1c">任务失败</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px">任务编号 <code>{{ sid }}</code></p>
+  <div class="diag-box">
+    <b>失败原因</b>
+    {% if failure %}
+    <pre>失败阶段：{{ failure.get('step', '未知') }}
+{{ failure.get('message', '未提供失败原因') }}</pre>
+    {% else %}
+    <pre>未能读取具体失败原因，请检查任务日志。</pre>
+    {% endif %}
+    <b style="display:block;margin-top:10px">排查建议</b>
+    <ul style="margin:6px 0 0 18px">
+      <li>人工审核等待超过 SLA 会按超时终止，请在收到待办后及时处理；</li>
+      <li>任务数据（资源快照、规则快照）仍保留，可返回工作台重新发起任务。</li>
+    </ul>
+  </div>
+  <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+    <a href="/" class="btn btn-danger">重新开始</a>
+    <button class="btn btn-ghost" onclick="location.reload()">刷新状态</button>
+    <a href="/" class="btn btn-ghost">返回工作台</a>
   </div>
 </div>
 {% endif %}
