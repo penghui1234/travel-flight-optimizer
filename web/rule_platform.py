@@ -35,6 +35,7 @@ from pipeline.rule_store import (
     ProfileNotFoundError,
     RuleNotFoundError,
     RuleStoreError,
+    S3JsonRuleStore,
     detect_conflicts,
 )
 from pipeline.rule_templates import (
@@ -83,10 +84,25 @@ def _default_store_dir() -> str:
 
 
 def get_rule_store() -> JsonFileRuleStore:
-    """取规则存储(惰性单例);根目录优先环境变量 RULE_STORE_DIR。"""
+    """取规则存储(惰性单例)。
+
+    优先 RULE_STORE_DIR 本地目录(开发与测试);否则在注入了
+    RULE_STORE_BUCKET 或 BUCKET 的环境(Web Lambda)使用 S3 存储——
+    Lambda 本地文件系统只读且实例间不共享,文件版不可用;
+    最后回退到仓库根 rules/ 目录。
+    """
     global _STORE_CACHE
     if _STORE_CACHE is None:
-        _STORE_CACHE = JsonFileRuleStore(os.environ.get("RULE_STORE_DIR") or _default_store_dir())
+        if os.environ.get("RULE_STORE_DIR"):
+            _STORE_CACHE = JsonFileRuleStore(os.environ["RULE_STORE_DIR"])
+        else:
+            bucket = os.environ.get("RULE_STORE_BUCKET") or os.environ.get("BUCKET")
+            if bucket:
+                _STORE_CACHE = S3JsonRuleStore(
+                    bucket, os.environ.get("RULE_STORE_PREFIX", "rules/")
+                )
+            else:
+                _STORE_CACHE = JsonFileRuleStore(_default_store_dir())
     return _STORE_CACHE
 
 
@@ -484,7 +500,12 @@ def review_center_page():
 @rule_platform_bp.route("/review/<rid>/trial", methods=["POST"])
 def review_trial(rid):
     """试算:真实求解器 + 小样本资源,预跑「基线规则 + 候选规则」。"""
-    from pipeline.solver import InfeasibilityReport, Solution, solve  # 惰性加载 ortools
+    try:
+        from pipeline.solver import InfeasibilityReport, Solution, solve  # 惰性加载 ortools
+    except ImportError:
+        # shortcut: Web Lambda 打包不含 ortools(体积原因),试算返回明确 503;
+        # 若需线上试算,给 cyts-web 附加 solver 依赖层后移除本分支。
+        return jsonify({"error": "试算需要求解器运行环境,当前部署未启用,请在本地环境试算"}), 503
 
     store = get_rule_store()
     try:

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="text-align:center;padding:48px 24px">
+  <h2 style="margin-bottom:12px">账号正在等待管理员激活</h2>
+  <p style="font-size:.9rem;color:#64748b;line-height:2">
+    你的账号 <b>{{ user.get('email', '') }}</b> 已注册成功，但尚未开通使用权限。<br>
+    请联系系统管理员在「管理用户」中激活你的账号；激活后刷新页面即可使用。
+  </p>
+  <div style="margin-top:20px">
+    <a href="/logout" class="btn btn-ghost">退出登录</a>
+  </div>
+</div>
+{% endblock %}

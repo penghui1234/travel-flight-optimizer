@@ -12,6 +12,7 @@ Step Functions 编排后端，Flask 负责：
 import json
 import uuid
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from functools import wraps
@@ -73,6 +74,13 @@ COGNITO_ISSUER = (
     f"https://cognito-idp.{COGNITO_REGION}.amazonaws.com/{COGNITO_USER_POOL_ID}"
     if COGNITO_USER_POOL_ID else None
 )
+# 托管 UI 登录域（如 https://xxx.auth.ap-northeast-1.amazoncognito.com）与
+# 站点对外地址：CloudFront→API Gateway 链路不转发浏览器 Host，
+# 服务端拼登录跳转/回调地址必须以配置为准，不能取 request.host。
+COGNITO_DOMAIN = (os.environ.get("COGNITO_DOMAIN") or CONFIG.get("cognito_domain", "")).rstrip("/")
+WEB_ORIGIN = (os.environ.get("WEB_ORIGIN") or CONFIG.get("cloudfront_url", "")).rstrip("/")
+AUTH_COOKIE_NAME = "cyts_token"
+_PUBLIC_PATHS = frozenset({"/login", "/auth/callback", "/logout"})
 
 # 强制使用当前区域的标准 S3 虚拟主机端点和 SigV4，避免旧式
 # s3-<region> 端点生成 SigV2 预签名 URL 后发生区域重定向。
@@ -149,11 +157,14 @@ def _decode_bearer_token():
     if not COGNITO_USER_POOL_ID or not COGNITO_CLIENT_ID or not COGNITO_ISSUER:
         raise RuntimeError("未配置 Cognito User Pool、Client 或 Issuer")
     authorization = request.headers.get("Authorization", "")
-    if not authorization.startswith("Bearer "):
-        raise ValueError("缺少 Bearer token")
-    token = authorization[7:].strip()
+    if authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+    else:
+        # 服务端页面（浏览器直接导航）无法附 Authorization 头，
+        # 登录态由 /auth/callback 写入的 HttpOnly Cookie 携带。
+        token = request.cookies.get(AUTH_COOKIE_NAME, "")
     if not token:
-        raise ValueError("Bearer token 为空")
+        raise ValueError("缺少 Bearer token")
     header = jwt.get_unverified_header(token)
     key = next((item for item in _load_cognito_jwks() if item.get("kid") == header.get("kid")), None)
     if not key:
@@ -264,21 +275,32 @@ def _require_session_access(sid):
 def _authenticate_request():
     if request.method == "OPTIONS" or request.path.startswith("/static/"):
         return None
+    if request.path in _PUBLIC_PATHS:
+        return None
     try:
         claims = _decode_bearer_token()
         user = _ensure_user_record(claims)
     except Exception as exc:
         # Do not expose token/JWKS internals to the browser.
         print(f"[AUTH] request rejected: {type(exc).__name__}: {exc}")
+        if not request.path.startswith("/api/"):
+            # 页面请求未登录/登录过期 → 引导到托管 UI 登录
+            return redirect(url_for("login"))
         return _auth_error("登录状态无效，请重新登录", 401, "unauthorized")
     g.current_user = {**user, "claims": claims}
 
     # /api/auth/me is intentionally available to pending users so the UI can
     # explain why access is blocked instead of treating approval as a login error.
     if request.path != "/api/auth/me" and user.get("status") != "active":
-        return _auth_error("账号正在等待管理员激活", 403, "account_pending")
-    if request.path.startswith("/api/admin/") and not _is_admin(user):
-        return _auth_error("仅管理员可以执行此操作", 403, "admin_required")
+        if request.path.startswith("/api/"):
+            return _auth_error("账号正在等待管理员激活", 403, "account_pending")
+        return render_template("account_pending.html", user=user), 403
+    if (request.path.startswith("/api/admin/") or request.path.startswith("/admin/")) \
+            and not _is_admin(user):
+        if request.path.startswith("/api/"):
+            return _auth_error("仅管理员可以执行此操作", 403, "admin_required")
+        flash("仅管理员可以访问该页面", "error")
+        return redirect(url_for("index"))
 
     session_match = re.match(r"^/(?:api/)?(?:session|status)/([^/]+)", request.path)
     if session_match and not _require_session_access(session_match.group(1)):
@@ -381,6 +403,75 @@ def _delete_session_objects(sid):
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
+
+# ── Cognito 托管 UI 登录：浏览器页面用 HttpOnly Cookie 携带访问令牌 ────────────
+# /login → 托管 UI 授权页；/auth/callback 用授权码换令牌并写 Cookie；
+# /logout 清 Cookie 并跳转托管 UI 注销（否则 Cognito 侧会话会让 /login 自动重登）。
+
+def _web_origin():
+    return WEB_ORIGIN or request.host_url.rstrip("/")
+
+
+@app.route("/login")
+def login():
+    if not (COGNITO_DOMAIN and COGNITO_CLIENT_ID):
+        return _auth_error("认证服务尚未配置，请联系系统管理员", 503, "auth_not_configured")
+    params = urllib.parse.urlencode({
+        "response_type": "code",
+        "client_id": COGNITO_CLIENT_ID,
+        "redirect_uri": f"{_web_origin()}/auth/callback",
+        "scope": "openid email profile",
+    })
+    return redirect(f"{COGNITO_DOMAIN}/oauth2/authorize?{params}")
+
+
+@app.route("/auth/callback")
+def auth_callback():
+    code = request.args.get("code", "")
+    if not code or not COGNITO_DOMAIN:
+        flash("登录失败：未获得授权码", "error")
+        return redirect(url_for("login"))
+    body = urllib.parse.urlencode({
+        "grant_type": "authorization_code",
+        "client_id": COGNITO_CLIENT_ID,
+        "code": code,
+        "redirect_uri": f"{_web_origin()}/auth/callback",
+    }).encode()
+    token_req = urllib.request.Request(
+        f"{COGNITO_DOMAIN}/oauth2/token", data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(token_req, timeout=10) as resp:
+            tokens = json.loads(resp.read().decode())
+    except Exception as exc:
+        print(f"[AUTH] 授权码交换失败: {type(exc).__name__}: {exc}")
+        flash("登录失败：授权码交换被拒绝，请重试", "error")
+        return redirect(url_for("login"))
+    response = redirect(url_for("index"))
+    # 页面链路存 ID token:带 email/email_verified 等身份 claims(access token 没有),
+    # 供 _ensure_user_record 建档与页面展示;aud 校验与 access token 等价。
+    response.set_cookie(
+        AUTH_COOKIE_NAME, tokens["id_token"],
+        max_age=int(tokens.get("expires_in", 3600)),
+        httponly=True, secure=True, samesite="Lax", path="/",
+    )
+    return response
+
+
+@app.route("/logout")
+def logout():
+    if COGNITO_DOMAIN and COGNITO_CLIENT_ID:
+        target = f"{COGNITO_DOMAIN}/logout?" + urllib.parse.urlencode({
+            "client_id": COGNITO_CLIENT_ID,
+            "logout_uri": f"{_web_origin()}/login",
+        })
+    else:
+        target = url_for("login")
+    response = redirect(target)
+    response.delete_cookie(AUTH_COOKIE_NAME, path="/")
+    return response
+
 
 @app.route("/")
 def index():
@@ -919,6 +1010,65 @@ def api_auth_me():
     })
 
 
+_USER_ACTIONS = {
+    "activate": ("status", "active"),
+    "disable": ("status", "disabled"),
+    "grant_admin": ("role", "admin"),
+    "revoke_admin": ("role", "user"),
+}
+
+
+def _validate_user_action(record, action, actor_sub):
+    """校验用户管理操作；返回错误消息，None 表示可执行。页面与 API 共用。"""
+    protected = record.get("email", "").lower() == DEFAULT_ADMIN_EMAIL
+    if protected and action in {"disable", "revoke_admin"}:
+        return "默认管理员不能被停用或取消管理员权限"
+    if record.get("sub") == actor_sub and action in {"disable", "revoke_admin"}:
+        return "不能移除当前登录管理员自己的权限"
+    if action not in _USER_ACTIONS:
+        return "action 必须是 activate、disable、grant_admin 或 revoke_admin"
+    return None
+
+
+def _apply_user_action(sub, action):
+    field, value = _USER_ACTIONS[action]
+    user_table.update_item(
+        Key={"sub": sub},
+        UpdateExpression=f"SET #{field} = :value, updated_at = :now",
+        ExpressionAttributeNames={f"#{field}": field},
+        ExpressionAttributeValues={":value": value, ":now": _now_iso()},
+    )
+
+
+@app.route("/admin/users")
+def admin_users():
+    return render_template(
+        "admin_users.html",
+        users=_list_user_records(),
+        default_admin_email=DEFAULT_ADMIN_EMAIL,
+        current_sub=g.current_user.get("sub"),
+    )
+
+
+@app.route("/admin/users/<sub>", methods=["POST"])
+def admin_update_user(sub):
+    if not re.fullmatch(r"[A-Za-z0-9-]{10,128}", sub):
+        flash("用户标识无效", "error")
+        return redirect(url_for("admin_users"))
+    record = _load_user_record(sub)
+    if not record:
+        flash("用户不存在", "error")
+        return redirect(url_for("admin_users"))
+    action = request.form.get("action", "")
+    error = _validate_user_action(record, action, g.current_user.get("sub"))
+    if error:
+        flash(error, "error")
+        return redirect(url_for("admin_users"))
+    _apply_user_action(sub, action)
+    flash(f"已对 {record.get('email', sub)} 执行操作：{action}", "success")
+    return redirect(url_for("admin_users"))
+
+
 @app.route("/api/admin/users")
 def api_admin_users():
     return jsonify({
@@ -945,26 +1095,10 @@ def api_admin_update_user(sub):
     if not record:
         return jsonify({"error": "用户不存在"}), 404
     action = (request.get_json(silent=True) or {}).get("action", "")
-    protected = record.get("email", "").lower() == DEFAULT_ADMIN_EMAIL
-    if protected and action in {"disable", "revoke_admin"}:
-        return jsonify({"error": "默认管理员不能被停用或取消管理员权限"}), 400
-    if sub == g.current_user.get("sub") and action in {"disable", "revoke_admin"}:
-        return jsonify({"error": "不能移除当前登录管理员自己的权限"}), 400
-    updates = {
-        "activate": ("status", "active"),
-        "disable": ("status", "disabled"),
-        "grant_admin": ("role", "admin"),
-        "revoke_admin": ("role", "user"),
-    }
-    if action not in updates:
-        return jsonify({"error": "action 必须是 activate、disable、grant_admin 或 revoke_admin"}), 400
-    field, value = updates[action]
-    user_table.update_item(
-        Key={"sub": sub},
-        UpdateExpression=f"SET #{field} = :value, updated_at = :now",
-        ExpressionAttributeNames={f"#{field}": field},
-        ExpressionAttributeValues={":value": value, ":now": _now_iso()},
-    )
+    error = _validate_user_action(record, action, g.current_user.get("sub"))
+    if error:
+        return jsonify({"error": error}), 400
+    _apply_user_action(sub, action)
     return jsonify({"ok": True, "user": _load_user_record(sub)})
 
 

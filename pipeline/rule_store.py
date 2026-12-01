@@ -379,6 +379,57 @@ class JsonFileRuleStore(RuleStore):
         return frozen
 
 
+class S3JsonRuleStore(JsonFileRuleStore):
+    """RuleStore 的 S3 实现:rules.json/profiles.json 存于 S3 前缀下。
+
+    Web Lambda 的本地文件系统只读且实例间不共享,JsonFileRuleStore 在
+    Lambda 上不可用;两个 JSON 文档体积小,直接整读整写,并发语义与
+    文件版一致(后写覆盖)。
+    """
+
+    def __init__(self, bucket: str, prefix: str = "rules/", *, domain: str = "flight"):
+        import boto3  # 局部导入:本地文件存储路径不需要 boto3
+
+        self._s3 = boto3.client("s3")
+        self._bucket = bucket
+        self._prefix = prefix.rstrip("/") + "/"
+        self.domain = domain
+        if self._read_s3("rules.json") is None:
+            self._write_rules([])
+        if self._read_s3("profiles.json") is None:
+            self._write_profiles([])
+
+    def _read_s3(self, name: str) -> dict[str, Any] | None:
+        try:
+            body = self._s3.get_object(Bucket=self._bucket, Key=self._prefix + name)["Body"].read()
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            if code in {"NoSuchKey", "NoSuchBucket", "404", "NotFound"}:
+                return None
+            raise
+        return json.loads(body)
+
+    def _write_s3(self, name: str, payload: dict[str, Any]) -> None:
+        self._s3.put_object(
+            Bucket=self._bucket,
+            Key=self._prefix + name,
+            Body=json.dumps(payload, ensure_ascii=False, indent=2),
+            ContentType="application/json",
+        )
+
+    def _read_rules(self) -> list[dict[str, Any]]:
+        return (self._read_s3("rules.json") or {}).get("rules", [])
+
+    def _write_rules(self, rules: list[dict[str, Any]]) -> None:
+        self._write_s3("rules.json", {"domain": self.domain, "rules": rules})
+
+    def _read_profiles(self) -> list[dict[str, Any]]:
+        return (self._read_s3("profiles.json") or {}).get("profiles", [])
+
+    def _write_profiles(self, profiles: list[dict[str, Any]]) -> None:
+        self._write_s3("profiles.json", {"domain": self.domain, "profiles": profiles})
+
+
 def _semantic_fingerprint(ctype: str, params: dict[str, Any]) -> tuple:
     """同语义指纹:(type, 分组键参数的规范值)。键缺失按整个 params 处理。"""
     keys = _SEMANTIC_KEYS.get(ctype)

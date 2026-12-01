@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block extra_style %}
+table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+th { padding: 9px 12px; background: #f8fafc; border-bottom: 2px solid #e2e8f0; color: #64748b; text-align: left; }
+td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
+.tag-default { background:#eff6ff; color:#1d4ed8; }
+{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>用户管理</h2>
+  <p style="font-size:.82rem;color:#94a3b8;margin-bottom:14px">
+    新用户通过登录页自助注册后处于「待激活」状态，激活后方可使用系统。
+  </p>
+  {% if users %}
+  <table>
+    <thead><tr><th>邮箱</th><th>状态</th><th>角色</th><th>注册时间</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for u in users %}
+    {% set is_default = (u.email or '')|lower == default_admin_email %}
+    {% set is_self = u.sub == current_sub %}
+    <tr>
+      <td>{{ u.email or '—' }}
+        {% if is_default %}<span class="badge tag-default">默认管理员</span>{% endif %}
+      </td>
+      <td>
+        {% if u.status == 'active' %}<span class="badge badge-done">已激活</span>
+        {% elif u.status == 'disabled' %}<span class="badge badge-failed">已停用</span>
+        {% else %}<span class="badge badge-waiting">待激活</span>
+        {% endif %}
+      </td>
+      <td>{{ '管理员' if u.role == 'admin' else '普通用户' }}</td>
+      <td>{{ (u.created_at or '')[:19].replace('T',' ') }}</td>
+      <td style="white-space:nowrap">
+        {% if u.status != 'active' %}
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline">
+          <input type="hidden" name="action" value="activate">
+          <button class="btn btn-success btn-sm" type="submit">激活</button>
+        </form>
+        {% endif %}
+        {% if u.status == 'active' and not is_default and not is_self %}
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline"
+              onsubmit="return confirm('确定停用 {{ u.email }} 吗？停用后该用户将无法使用系统。')">
+          <input type="hidden" name="action" value="disable">
+          <button class="btn btn-danger btn-sm" type="submit">停用</button>
+        </form>
+        {% endif %}
+        {% if u.role != 'admin' %}
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline">
+          <input type="hidden" name="action" value="grant_admin">
+          <button class="btn btn-primary btn-sm" type="submit">设为管理员</button>
+        </form>
+        {% elif not is_default and not is_self %}
+        <form method="post" action="/admin/users/{{ u.sub }}" style="display:inline"
+              onsubmit="return confirm('确定取消 {{ u.email }} 的管理员权限吗？')">
+          <input type="hidden" name="action" value="revoke_admin">
+          <button class="btn btn-ghost btn-sm" type="submit">取消管理员</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div style="text-align:center;padding:30px;color:#94a3b8">暂无用户记录</div>
+  {% endif %}
+</div>
+{% endblock %}

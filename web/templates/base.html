@@ -74,6 +74,14 @@
   <div class="container">
     <h1>航班分配系统</h1>
     <span class="sub">出行安排管理平台</span>
+    {% if g.current_user %}
+    <span style="margin-left:auto"></span>
+    <span class="sub" style="opacity:.85">{{ g.current_user.get('email', '') }}</span>
+    {% if g.current_user.get('role') == 'admin' and g.current_user.get('status') == 'active' %}
+    <a href="/admin/users" style="color:#fff;font-size:.78rem;opacity:.85;text-decoration:underline">管理用户</a>
+    {% endif %}
+    <a href="/logout" style="color:#fff;font-size:.78rem;opacity:.85;text-decoration:underline">退出登录</a>
+    {% endif %}
   </div>
 </header>
 <div class="layout">
