@@ -111,7 +111,7 @@ function openEdit(r) {
     '<div class="muted-sm">改动保存后写入版本历史</div></div>' +
     '<div class="modal-btns">' +
     '<button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>' +
-    '<button type="button" class="btn btn-primary" onclick="closeModal();document.getElementById(\'editForm\').submit()">保存修改</button>' +
+    '<button type="button" class="btn btn-primary" onclick="document.getElementById(\'editForm\').submit()">保存修改</button>' +
     '</div>'
   );
   // 字段直接写进隐藏表单(openModal 的输入框在 modal-body 内,不属于 editForm)

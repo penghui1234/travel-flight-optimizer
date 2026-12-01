@@ -102,6 +102,19 @@ def test_templates_page_removed(client):
     assert resp.status_code == 404
 
 
+def test_modal_submit_buttons_submit_before_close(client, store):
+    """防回归:弹窗提交按钮必须先 submit 后关窗。
+
+    closeModal() 会销毁 modal 内输入框(form 属性关联随之失效),
+    先 closeModal 再 submit 会把空表单交给服务端(「档案名称不能为空」事故)。
+    """
+    _make_rule(store)
+    for page in ("/profiles", "/rules"):
+        resp = client.get(page)
+        assert resp.status_code == 200
+        assert b"closeModal();document.getElementById" not in resp.data
+
+
 def test_profiles_page_empty(client):
     resp = client.get("/profiles")
     assert resp.status_code == 200

@@ -98,7 +98,7 @@ function openCreate() {
     '<div class="muted-sm">新档案包含规则库全部已生效规则,按「启用 + 规则库权重」计</div></div>' +
     '<div class="modal-btns">' +
     '<button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>' +
-    '<button type="button" class="btn btn-primary" onclick="closeModal();document.getElementById(\'createForm\').submit()">保存档案</button>' +
+    '<button type="button" class="btn btn-primary" onclick="document.getElementById(\'createForm\').submit()">保存档案</button>' +
     '</div>'
   );
   bindModalInputs('createForm');
@@ -113,7 +113,7 @@ function openRename(name) {
     '<input class="modal-input" name="name" value="' + name.replace(/"/g, '&quot;') + '"></div></div>' +
     '<div class="modal-btns">' +
     '<button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>' +
-    '<button type="button" class="btn btn-primary" onclick="closeModal();document.getElementById(\'renameForm\').submit()">重命名</button>' +
+    '<button type="button" class="btn btn-primary" onclick="document.getElementById(\'renameForm\').submit()">重命名</button>' +
     '</div>'
   );
   bindModalInputs('renameForm');
