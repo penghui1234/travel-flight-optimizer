@@ -54,10 +54,12 @@ def _fake_auth():
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("RULE_STORE_DIR", str(tmp_path))
     rule_platform.reset_rule_store_cache()
+    web_app._clear_read_caches()
     monkeypatch.setattr(web_app, "_authenticate_request", _fake_auth)
     web_app.app.config["TESTING"] = True
     yield web_app.app.test_client()
     rule_platform.reset_rule_store_cache()
+    web_app._clear_read_caches()
 
 
 @pytest.fixture()
@@ -576,6 +578,43 @@ def test_task_entry_redirects_to_latest_unfinished(client, monkeypatch):
     resp = client.get("/task")
     assert resp.status_code == 302
     assert resp.headers["Location"].endswith("/session/s-new")
+
+
+def test_list_sessions_parallel_and_cached(client, monkeypatch):
+    """工作台列表:并行加载 + 30s 读缓存,第二次调用不产生新的 AWS 读。"""
+    calls = {"meta": 0, "exec": 0}
+    metas = {
+        f"sessions/s{i}/meta.json": {
+            "session_id": f"s{i}", "owner_sub": "tester",
+            "step": "finished", "created_at": f"2026-01-0{i}T00:00:00+00:00",
+        }
+        for i in range(1, 6)
+    }
+
+    def _fake_load(key):
+        calls["meta"] += 1
+        return metas.get(key)
+
+    def _fake_exec(arn):
+        calls["exec"] += 1
+        return "SUCCEEDED"
+
+    class _S3ListOnly:
+        def list_objects_v2(self, **kwargs):
+            return {"CommonPrefixes": [{"Prefix": f"sessions/s{i}/"} for i in range(1, 6)]}
+
+    monkeypatch.setattr(web_app, "s3", _S3ListOnly())
+    monkeypatch.setattr(web_app, "_load_s3_json", _fake_load)
+    monkeypatch.setattr(web_app, "_get_execution_status", _fake_exec)
+
+    sessions = web_app._list_sessions({"sub": "tester", "role": "user"})
+    assert len(sessions) == 5
+    assert all(s["step"] == "finished" for s in sessions)
+    assert calls["meta"] == 5 and calls["exec"] == 5
+
+    # 第二次:30s 读缓存命中,零新增调用
+    web_app._list_sessions({"sub": "tester", "role": "user"})
+    assert calls["meta"] == 5 and calls["exec"] == 5
 
 
 def test_task_entry_falls_back_when_none_unfinished(client, monkeypatch):

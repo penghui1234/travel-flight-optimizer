@@ -15,6 +15,7 @@ import uuid
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import wraps
 import boto3
@@ -117,6 +118,44 @@ def _load_s3_json(key):
         return data
     except ClientError:
         return None
+
+
+# ── 列表读路径的进程内缓存(30s TTL) ──────────────────────────────────────────
+# 工作台/任务入口每渲染一次要对每个会话做 meta 读取 + describe_execution +
+# 最多 3 次产物探测,任务一多就是几十次串行调用(实测 1.2~1.6s)。
+# 热实例缓存后 30s 内重复渲染接近零成本;仅列表/派生状态读路径使用,
+# 详情页与审核流仍走实时读取,状态延迟最多 30s(可接受)。
+_JSON_CACHE: dict = {}
+_EXEC_CACHE: dict = {}
+_READ_CACHE_TTL = 30.0
+
+
+def _load_s3_json_cached(key):
+    now = time.time()
+    hit = _JSON_CACHE.get(key)
+    if hit and hit[0] > now:
+        return hit[1]
+    value = _load_s3_json(key)
+    _JSON_CACHE[key] = (now + _READ_CACHE_TTL, value)
+    return value
+
+
+def _exec_status_cached(arn):
+    if not arn:
+        return ""
+    now = time.time()
+    hit = _EXEC_CACHE.get(arn)
+    if hit and hit[0] > now:
+        return hit[1]
+    value = _get_execution_status(arn)
+    _EXEC_CACHE[arn] = (now + _READ_CACHE_TTL, value)
+    return value
+
+
+def _clear_read_caches():
+    """测试用:清空列表读路径的两个进程内缓存。"""
+    _JSON_CACHE.clear()
+    _EXEC_CACHE.clear()
 
 
 def _put_s3_json(key, data):
@@ -339,38 +378,58 @@ def _get_failure_info(sid, meta):
     return None
 
 
-def _derive_step(sid, meta):
+def _derive_step(sid, meta, *, loader=None, exec_status=None):
     """根据 S3 文件 + Step Functions 状态推断 session 的真实步骤。
 
     meta.json 的 step 字段不可靠（Step Functions 直接写 solution.csv，
     不回写 meta），所以以实际产物文件 + 执行状态为准。首页和 session 详情页共用。
+    loader/exec_status 可注入缓存版(列表页);缺省实时读取(详情页/审核流)。
     """
-    if _get_execution_status(meta.get("execution_arn", "")) == "FAILED":
+    loader = loader or _load_s3_json
+    exec_status = exec_status or _get_execution_status
+    if exec_status(meta.get("execution_arn", "")) == "FAILED":
         return "failed"
     step = meta.get("step", "extracting")
     # 用户已点「结束流程」→ 终态（即使 solve_result 仍在）
     if step == "finished":
         return "finished"
     # 审核文件优先于 solve_result：循环回到审核时，新 review 文件出现即代表回到审核步
-    if _load_s3_json(f"sessions/{sid}/review_resources.json"):
+    if loader(f"sessions/{sid}/review_resources.json"):
         return "review_resources"
-    if _load_s3_json(f"sessions/{sid}/review_constraints.json"):
+    if loader(f"sessions/{sid}/review_constraints.json"):
         return "review_constraints"
-    if _load_s3_json(f"sessions/{sid}/solve_result.json"):
+    if loader(f"sessions/{sid}/solve_result.json"):
         return "done"
     return step
 
 
 def _list_sessions(user=None):
-    """列出当前用户可见的 session；管理员可查看全部任务。"""
-    sessions = []
+    """列出当前用户可见的 session；管理员可查看全部任务。
+
+    每会话的 meta 读取/执行状态/产物探测并行化 + 30s 读缓存:
+    任务数较多时从「串行之和」降为「并行最大」(实测首页 1.2~1.6s → 约 300ms)。
+    """
     resp = s3.list_objects_v2(Bucket=BUCKET, Prefix="sessions/", Delimiter="/")
-    for prefix_obj in resp.get("CommonPrefixes", []):
-        sid = prefix_obj["Prefix"].rstrip("/").split("/")[-1]
-        meta = _load_s3_json(f"sessions/{sid}/meta.json")
-        if meta and (user is None or _session_is_allowed(meta, user)):
-            meta["step"] = _derive_step(sid, meta)
-            sessions.append(meta)
+    sids = [
+        prefix_obj["Prefix"].rstrip("/").split("/")[-1]
+        for prefix_obj in resp.get("CommonPrefixes", [])
+    ]
+
+    def _load_one(sid):
+        meta = _load_s3_json_cached(f"sessions/{sid}/meta.json")
+        if not meta or (user is not None and not _session_is_allowed(meta, user)):
+            return None
+        meta["step"] = _derive_step(
+            sid, meta, loader=_load_s3_json_cached, exec_status=_exec_status_cached,
+        )
+        return meta
+
+    sessions = []
+    if sids:
+        with ThreadPoolExecutor(max_workers=min(8, len(sids))) as pool:
+            for meta in pool.map(_load_one, sids):
+                if meta:
+                    sessions.append(meta)
     sessions.sort(key=lambda x: x.get("created_at", ""), reverse=True)
     return sessions
 

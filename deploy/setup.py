@@ -1906,7 +1906,8 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
             "Role": role_arn,
             "Handler": "run.sh",
             "Timeout": 60,
-            "MemorySize": 512,
+            # 1024MB:vCPU 翻倍,冷启动约减半(实测 512MB 冷启动 ~1.5s)
+            "MemorySize": 1024,
             "Architectures": [LAMBDA_ARCHITECTURE],
             "Layers": [WEB_ADAPTER_LAYER],
             "Environment": {"Variables": env},
