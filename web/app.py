@@ -481,6 +481,9 @@ def login():
         "client_id": COGNITO_CLIENT_ID,
         "redirect_uri": f"{_web_origin()}/auth/callback",
         "scope": "openid email profile",
+        # Managed Login 文案语言由 lang 参数驱动(Accept-Language 不生效),
+        # 登录页固定以中文展示
+        "lang": "zh-CN",
     })
     return redirect(f"{COGNITO_DOMAIN}/oauth2/authorize?{params}")
 
