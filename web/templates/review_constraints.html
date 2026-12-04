@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block extra_style %}
 .table-wrap { overflow-x: auto; margin: 20px 0; }
-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+table { width: 100%; min-width: 1080px; border-collapse: collapse; font-size: 0.9rem; }
 thead th { background: #f1f5f9; padding: 12px 10px; text-align: left; font-weight: 600; border-bottom: 2px solid #cbd5e1; }
 tbody td { padding: 10px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
 tbody tr:hover { background: #f8fafc; }
@@ -171,15 +171,15 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
           <thead>
             <tr>
               <th style="width:36px">#</th>
-              <th style="width:110px">编号</th>
+              <th style="width:88px">编号</th>
               <th style="width:96px">规则类别</th>
-              <th>说明</th>
+              <th style="min-width:320px">说明</th>
               <th style="width:96px">来源</th>
               <th style="width:52px">启用</th>
               <th style="width:104px">必须 / 尽量</th>
               <th style="width:72px">优先级</th>
               <th style="width:76px">状态</th>
-              <th style="width:236px">操作</th>
+              <th style="width:200px">操作</th>
             </tr>
           </thead>
           <tbody id="tbody-{{ kind }}">{{ constraint_rows(kind, labels) }}</tbody>
