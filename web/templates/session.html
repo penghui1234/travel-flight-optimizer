@@ -33,17 +33,17 @@
 {% endblock %}
 {% block content %}
 
-<!-- 步骤条顺序以原型定稿为准(资源确认在前);状态机实际先走规则审核,
-     各步高亮按真实阶段映射,视觉顺序不代表执行顺序。 -->
+<!-- 步骤条顺序与状态机真实执行顺序一致:规则审核在前,资源确认在后;
+     高亮按真实阶段映射。 -->
 <div class="steps">
   <div class="step {% if step == 'extracting' %}active{% else %}done{% endif %}">
     1. 上传与解析
   </div>
-  <div class="step {% if step == 'review_resources' %}waiting{% elif step in ['solving','done','finished'] %}done{% endif %}">
-    2. 资源确认
-  </div>
   <div class="step {% if step == 'review_constraints' %}waiting{% elif step == 'failed' %}failed{% elif step in ['review_resources','solving','done','finished'] %}done{% endif %}">
-    3. 规则审核{% if step == 'failed' %}（失败）{% endif %}
+    2. 规则审核{% if step == 'failed' %}（失败）{% endif %}
+  </div>
+  <div class="step {% if step == 'review_resources' %}waiting{% elif step in ['solving','done','finished'] %}done{% endif %}">
+    3. 资源确认
   </div>
   <div class="step {% if step == 'solving' %}active{% elif step in ['done','finished'] %}done{% endif %}">
     4. 求解分配
