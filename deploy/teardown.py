@@ -401,11 +401,19 @@ def probe_secrets() -> dict:
 
 
 def probe_logs(runtimes: list) -> dict:
-    """Runtime 日志组与 APPLICATION_LOGS delivery;以及 Lambda/状态机日志组。"""
+    """Runtime 日志组与 APPLICATION_LOGS delivery;以及 Lambda/状态机日志组。
+
+    delivery 资源(Source/Destination/Delivery)按名称发现:名字由 Runtime 名
+    (下划线转连字符)推导,与 Runtime 是否存活无关。不能只从现存 Runtime 反推,
+    否则 Runtime 先删后,残留 delivery 成孤儿漏删(实测发生:再次部署时
+    put_delivery_source 撞同名报 ConflictException)。
+    """
     runtime_ids = {r.get("agentRuntimeId") for r in runtimes}
     runtime_slugs = {
         r.get("agentRuntimeName", "").replace("_", "-") for r in runtimes
     }
+    # 孤儿 delivery 兜底:项目全部 Runtime 名的 slug 一并纳入发现范围。
+    runtime_slugs |= {name.replace("_", "-") for name in RUNTIME_NAMES}
     log_groups = list(LAMBDA_LOG_GROUPS) + [SFN_LOG_GROUP_NAME] + [
         f"/aws/bedrock-agentcore/runtimes/{runtime_id}-DEFAULT"
         for runtime_id in sorted(runtime_ids or [])
