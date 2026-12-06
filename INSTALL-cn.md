@@ -37,7 +37,42 @@ API Gateway、Cognito、DynamoDB、CloudFront、CloudWatch Logs、Secrets Manage
 
 以下命令假设项目放在 `/opt/travel-flight-optimizer`。请根据实际目录调整路径。
 
-如果已经通过 SSH 验证 GitHub 身份，可执行：
+#### 第一步：配置 GitHub 只读 Deploy Key
+
+新部署机默认没有任何 GitHub 凭证，直接 clone 私有仓库会被拒绝（见 10.2）。先在部署机上生成一对部署专用密钥（不设口令，直接回车）：
+
+```bash
+ssh-keygen -t ed25519 -C "cyts-deploy" -f ~/.ssh/cyts_deploy_ed25519 -N ""
+
+cat ~/.ssh/cyts_deploy_ed25519.pub
+```
+
+复制打印出的整行公钥，添加到 GitHub：仓库 `penghui1234/travel-flight-optimizer` → **Settings → Deploy keys → Add deploy key**，Title 填部署机标识（如 `cyts-ec2-tokyo`），保持只读即可。
+
+> 仓库属于组织时，也可以把公钥添加到拥有该仓库 Read 权限的 GitHub 账号（Settings → SSH and GPG keys）。
+
+让 ssh 访问 GitHub 时默认使用这把密钥：
+
+```bash
+mkdir -p ~/.ssh
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+  IdentityFile ~/.ssh/cyts_deploy_ed25519
+EOF
+chmod 600 ~/.ssh/config
+```
+
+验证连通（首次连接会提示确认 GitHub 主机指纹，输入 `yes`）：
+
+```bash
+ssh -T git@github.com
+```
+
+期望输出：`Hi <用户名>! You've successfully authenticated, but GitHub does not provide shell access.`
+
+> 不能或不方便配置 Deploy Key 时，也可以在其他机器上把源码打包，用 `scp` 上传到部署机后解压（需先 `sudo yum install -y unzip`）。
+
+#### 第二步：克隆仓库
 
 ```bash
 sudo mkdir -p /opt/travel-flight-optimizer
@@ -367,7 +402,7 @@ git clone git@github.com:penghui1234/travel-flight-optimizer.git \
   /opt/travel-flight-optimizer
 ```
 
-SSH Key 必须添加到有该私有仓库读取权限的 GitHub 账号；仓库属于组织时，账号还需拥有组织或仓库的 Read 权限。
+SSH Key 必须添加到有该私有仓库读取权限的 GitHub 账号；仓库属于组织时，账号还需拥有组织或仓库的 Read 权限。Deploy Key 的完整生成与添加步骤见 1.3 节。
 
 ### 10.3 Docker 不可用
 
