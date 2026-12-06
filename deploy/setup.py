@@ -1289,8 +1289,10 @@ def setup_harnesses() -> dict[str, str]:
 
 def _install_python_dependencies(destination: Path, requirements: list[str], architecture: str) -> None:
     platform = "manylinux2014_aarch64" if architecture == "arm64" else "manylinux2014_x86_64"
+    # 优先 PYTHON 环境变量,否则用当前解释器(sys.executable):
+    # 不能回退到裸 "python3",未激活 venv 时它会落到无 pip 的系统 Python。
     subprocess.run([
-        os.environ.get("PYTHON", "python3"), "-m", "pip", "install",
+        os.environ.get("PYTHON") or sys.executable, "-m", "pip", "install",
         "--target", str(destination), "--no-cache-dir",
         "--platform", platform,
         "--implementation", "cp",
