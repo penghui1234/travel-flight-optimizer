@@ -719,9 +719,89 @@ def delete_api_gateway(plan: dict, report: Report) -> None:
 
 
 def delete_agentcore(plan: dict, report: Report) -> None:
+    """删除 AgentCore 资源。
+
+    顺序要点:
+    1. 先删 Harness:Agent Runtime 与 Memory 是 Harness 的托管资源,
+       直接删除会被拒绝(报错 managed/cannot be deleted directly),
+       随 Harness 删除而级联清除。
+    2. Runtime / Memory 再试删:若已被级联或正在级联(DELETING),
+       按跳过处理而非失败。
+    3. Gateway Target 删除存在传播延迟,Gateway 删除遇
+       "has targets associated" 错误时等待重试。
+    """
     ac = plan.get("agentcore") or {}
     gateway = ac.get("gateway")
     target = ac.get("target")
+
+    def _cascade_message(exc: ClientError) -> bool:
+        """托管资源级联中/删除中的错误特征,按跳过而非失败处理。"""
+        message = exc.response.get("Error", {}).get("Message", "")
+        return (
+            "cannot be deleted directly" in message
+            or "DELETING" in message
+            or "being deleted" in message
+        )
+
+    def _delete_or_cascade(label: str, action) -> None:
+        try:
+            action()
+            report.ok(label)
+        except ClientError as exc:
+            if _is_not_found(exc):
+                report.skip(label, "删除时已不存在")
+            elif _cascade_message(exc):
+                report.skip(label, "由 Harness 级联删除中")
+            else:
+                report.fail(label, exc)
+
+    # 1) Harness 先行:级联清除其托管的 Runtime 与 Memory
+    if not ac.get("harnesses"):
+        for name in HARNESS_NAMES:
+            report.skip(f"Harness {name}")
+    for harness in ac.get("harnesses", []):
+        harness_id = harness["harnessId"]
+        _delete_or_cascade(
+            f"Harness {harness.get('harnessName')} ({harness_id})",
+            lambda harness_id=harness_id: ctl.delete_harness(
+                harnessId=harness_id
+            ),
+        )
+
+    # 2) Runtime / Memory:尝试直删;被托管拒绝或已在 DELETING 视为级联成功
+    if not ac.get("runtimes"):
+        for name in RUNTIME_NAMES:
+            report.skip(f"Agent Runtime {name}")
+    for runtime in ac.get("runtimes", []):
+        runtime_id = runtime["agentRuntimeId"]
+        _delete_or_cascade(
+            f"Agent Runtime {runtime.get('agentRuntimeName')} ({runtime_id})",
+            lambda runtime_id=runtime_id: ctl.delete_agent_runtime(
+                agentRuntimeId=runtime_id
+            ),
+        )
+    if not ac.get("memories"):
+        report.skip(f"Memory(memory/{PROJECT}*)")
+    for memory in ac.get("memories", []):
+        memory_id = memory["id"]
+        _delete_or_cascade(
+            f"Memory {memory_id}",
+            lambda memory_id=memory_id: ctl.delete_memory(memoryId=memory_id),
+        )
+
+    # 3) Identity Provider(LiteLLM 路径才有,bedrock 模式通常不存在)
+    if not ac.get("providers"):
+        for name in IDENTITY_PROVIDER_NAMES:
+            report.skip(f"Identity Provider {name}")
+    for provider in ac.get("providers", []):
+        name = provider["name"]
+        _delete(
+            report,
+            f"Identity Provider {name}",
+            lambda name=name: ctl.delete_api_key_credential_provider(name=name),
+        )
+
+    # 4) Gateway Target
     if not target:
         report.skip(f"Gateway Target {GATEWAY_TARGET_NAME}")
     else:
@@ -733,57 +813,27 @@ def delete_agentcore(plan: dict, report: Report) -> None:
                 targetId=target["targetId"],
             ),
         )
+
+    # 5) Gateway:目标删除有传播延迟,"has targets associated" 等待重试
     if not gateway:
         report.skip(f"Gateway {GATEWAY_NAME}")
     else:
-        _delete(
-            report,
-            f"Gateway {GATEWAY_NAME} ({gateway['gatewayId']})",
-            lambda: ctl.delete_gateway(gatewayIdentifier=gateway["gatewayId"]),
-        )
-    if not ac.get("memories"):
-        report.skip(f"Memory(memory/{PROJECT}*)")
-    for memory in ac.get("memories", []):
-        memory_id = memory["id"]
-        _delete(
-            report,
-            f"Memory {memory_id}",
-            lambda memory_id=memory_id: ctl.delete_memory(memoryId=memory_id),
-        )
-    if not ac.get("runtimes"):
-        for name in RUNTIME_NAMES:
-            report.skip(f"Agent Runtime {name}")
-    for runtime in ac.get("runtimes", []):
-        runtime_id = runtime["agentRuntimeId"]
-        _delete(
-            report,
-            f"Agent Runtime {runtime.get('agentRuntimeName')} ({runtime_id})",
-            lambda runtime_id=runtime_id: ctl.delete_agent_runtime(
-                agentRuntimeId=runtime_id
-            ),
-        )
-    if not ac.get("harnesses"):
-        for name in HARNESS_NAMES:
-            report.skip(f"Harness {name}")
-    for harness in ac.get("harnesses", []):
-        harness_id = harness["harnessId"]
-        _delete(
-            report,
-            f"Harness {harness.get('harnessName')} ({harness_id})",
-            lambda harness_id=harness_id: ctl.delete_harness(
-                harnessId=harness_id
-            ),
-        )
-    if not ac.get("providers"):
-        for name in IDENTITY_PROVIDER_NAMES:
-            report.skip(f"Identity Provider {name}")
-    for provider in ac.get("providers", []):
-        name = provider["name"]
-        _delete(
-            report,
-            f"Identity Provider {name}",
-            lambda name=name: ctl.delete_api_key_credential_provider(name=name),
-        )
+        label = f"Gateway {GATEWAY_NAME} ({gateway['gatewayId']})"
+        for attempt in range(4):
+            try:
+                ctl.delete_gateway(gatewayIdentifier=gateway["gatewayId"])
+                report.ok(label)
+                break
+            except ClientError as exc:
+                message = exc.response.get("Error", {}).get("Message", "")
+                if _is_not_found(exc):
+                    report.skip(label, "删除时已不存在")
+                    break
+                if "targets associated" in message and attempt < 3:
+                    time.sleep(10)
+                    continue
+                report.fail(label, exc)
+                break
 
 
 def delete_state_machine(plan: dict, report: Report) -> None:
