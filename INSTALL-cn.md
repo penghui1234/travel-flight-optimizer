@@ -596,3 +596,67 @@ IAM 策略更新后需要等待短暂传播。失败的 Step Functions 执行不
 → MCP write_extraction 写入 constraints_llm.json
 → Step Functions 进入人工规则审核
 ```
+
+## 13. 资源删除（teardown）
+
+仓库提供 `deploy/teardown.py`，用于删除 `deploy/setup.py` 创建的全部云上资源。脚本与部署脚本读取同一组环境变量（`CYTS_REGION` 必填，`CYTS_PROJECT` 等命名覆盖变量保持一致），默认 **dry-run 只读**；只有显式加 `--yes` 并二次输入项目名确认后才会真正删除。
+
+> 警告：删除会清空 S3 业务数据、DynamoDB 用户表，并强制删除 Secrets Manager 密钥（无恢复期），操作不可恢复。执行前请确认不再需要任何会话数据与用户数据。
+
+### 13.1 第一步：dry-run 查看将删除的资源清单
+
+```bash
+export PROJECT_DIR=/opt/travel-flight-optimizer
+cd "$PROJECT_DIR"
+source "$PROJECT_DIR/.venv/bin/activate"
+
+export CYTS_REGION=ap-northeast-1
+export CYTS_PROJECT=cyts
+
+python "$PROJECT_DIR/deploy/teardown.py"
+```
+
+dry-run 只做 describe/list/get 只读调用，按类别列出每类资源是否存在，打印「将删除」清单和合计项数，不执行任何删除。请逐项核对清单，确认只包含本项目资源。
+
+### 13.2 第二步：确认后执行真实删除
+
+```bash
+python "$PROJECT_DIR/deploy/teardown.py" --yes
+```
+
+脚本会再次打印完整清单，然后要求交互输入项目名（`cyts`）二次确认；输入不匹配或中断输入即取消，不执行任何删除。确认后按依赖顺序删除：
+
+```text
+1. CloudFront：先禁用 Distribution，等待部署完成（最长 30 分钟），再删除，最后删除 OAC
+2. S3：先清空两个 Bucket 的全部对象与版本，再删桶
+3. API Gateway：删除 HTTP API
+4. AgentCore：Gateway Target -> Gateway -> Memory -> Agent Runtime -> Harness -> Identity Provider
+5. Step Functions：删除状态机
+6. Lambda：删除三个函数，再删除 Solver Layer 全部版本
+7. Cognito：先删除 User Pool Domain，再删除 User Pool
+8. DynamoDB：删除用户表
+9. IAM：先删除各角色内联策略并分离托管策略，再删除五个角色
+10. Secrets Manager：强制删除 LiteLLM API Key 密钥（无恢复期）
+11. CloudWatch Logs：删除 Runtime 日志 delivery、Lambda/状态机/Runtime 日志组
+```
+
+每步打印结果；资源不存在时自动跳过不报错，结尾给出「已删除 / 已跳过 / 失败」汇总。存在失败项时脚本以非零状态退出，可按错误信息手工处理后重复执行；重复执行是幂等的。
+
+> 注意：AgentCore Runtime 日志组（`/aws/bedrock-agentcore/runtimes/...`）按当前存在的 Runtime 推导；若 Runtime 已删除但日志组残留，请在控制台按该前缀手工清理。
+
+### 13.3 删除后重新部署
+
+teardown 完成后，按第 7 章「执行部署」重新运行部署脚本即可重建全部资源：
+
+```bash
+python "$PROJECT_DIR/deploy/setup.py"
+```
+
+注意以下两点：
+
+- Secrets Manager 密钥是被强制删除的。LiteLLM 模式下需在重新部署前重新设置 `CYTS_LITELLM_API_KEY` 与 `CYTS_VALIDATOR_API_KEY`（见第 5.1 节）。
+- 本地 `deploy/config.json` 仍保留旧的资源 ARN 与部署指纹。全新部署建议先删除该文件，避免旧指纹影响判断：
+
+```bash
+rm -f "$PROJECT_DIR/deploy/config.json"
+```
