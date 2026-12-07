@@ -328,7 +328,7 @@ python "$PROJECT_DIR/deploy/setup.py"
 5. Lambda：MCP Tools、Solver、Web Lambda
 6. AgentCore Gateway：MCP 工具 Gateway 与 Lambda Target
 7. Step Functions：资源提取、规则提取、人工审核、求解和回环状态机
-8. Cognito：User Pool、应用客户端和登录域
+8. Cognito：User Pool、应用客户端、登录域，以及 Managed Login v2 中文品牌样式（logo 与配色，登录页经 `lang=zh-CN` 固定中文）
 9. DynamoDB：用户审批和角色表
 10. API Gateway：JWT 鉴权 API
 11. CloudFront：静态站点分发，`/api/*` 路由到 API Gateway
