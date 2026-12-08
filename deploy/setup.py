@@ -67,6 +67,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pipeline.specs._prompt import build_canonical_contract, build_type_enumeration
+from deploy.managed_login_branding import (
+    branding_fingerprint,
+    ensure_branding,
+    ensure_managed_login_version,
+)
 
 
 def _load_deployed_config() -> dict:
@@ -2095,6 +2100,20 @@ def setup_cognito() -> dict[str, str]:
         time.sleep(5)
     if domain_status != "ACTIVE":
         raise RuntimeError(f"Cognito domain 未达到 ACTIVE，当前状态: {domain_status}")
+
+    # Managed Login v2 品牌定制(中文登录页配套):升级域版本;
+    # 品牌样式(settings+logo)按部署指纹幂等创建/更新。
+    ensure_managed_login_version(
+        cognito, user_pool_id=user_pool_id, domain_prefix=COGNITO_DOMAIN_PREFIX
+    )
+    branding_changed, branding_fp = _fingerprint_changed(
+        "cognito-branding", "managed-login", branding_fingerprint()
+    )
+    if branding_changed:
+        ensure_branding(cognito, user_pool_id=user_pool_id, client_id=client_id)
+        _record_fingerprint("cognito-branding", "managed-login", branding_fp)
+    else:
+        print("✓ Managed Login 品牌样式未变化，跳过")
 
     domain = f"https://{COGNITO_DOMAIN_PREFIX}.auth.{REGION}.amazoncognito.com"
     print(f"✓ Cognito ready: pool={user_pool_id}, client={client_id}")
