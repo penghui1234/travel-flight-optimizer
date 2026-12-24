@@ -17,6 +17,7 @@ from typing import Any
 
 
 from .domains import get_active_pack as _get_active_pack
+from .person_semantics import COMBINED_CABIN_SETS
 from .resource_schema import normalize_resources_document
 
 
@@ -35,6 +36,7 @@ class ResourceSet:
     flight_pairs: list[Resource] = field(default_factory=list)
     connections: list[Resource] = field(default_factory=list)
     airlines: list[Resource] = field(default_factory=list)
+    legs: list[Resource] = field(default_factory=list)
 
 
 @dataclass
@@ -69,6 +71,17 @@ def load_resources(path: Path) -> ResourceSet:
         rs.connections.append(Resource(**r))
     for r in data["resources"].get("airline", []):
         rs.airlines.append(Resource(**r))
+    for r in data["resources"].get("leg", []):
+        rs.legs.append(Resource(**r))
+    # 兼容投影:旧资源文档没有 leg,每个没有 leg_ids 的 flight 投影为同 ID Leg。
+    # 新格式的 flight 必须引用真实 leg,缺失时由 schema 校验拒绝,不能伪造。
+    projected_ids = {leg.id for leg in rs.legs}
+    for flight in rs.flights:
+        if flight.attrs.get("leg_ids") or flight.id in projected_ids:
+            continue
+        attrs = dict(flight.attrs)
+        attrs.setdefault("航班号", flight.id)
+        rs.legs.append(Resource(flight.id, attrs))
     return rs
 
 
@@ -86,6 +99,8 @@ def save_resources(rs: ResourceSet, path: Path) -> None:
             "airline": to_list(rs.airlines),
         },
     }
+    if rs.legs:
+        data["resources"]["leg"] = to_list(rs.legs)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -98,8 +113,11 @@ DEFAULT_CABIN_MAPPING = _get_active_pack().cabin_mapping
 
 def allowed_cabins(person: Resource, mapping: dict[str, list[str]] | None = None) -> list[str]:
     """Return actual cabins allowed by the person's requested cabin."""
-    mapping = mapping or DEFAULT_CABIN_MAPPING
     requested = person.attrs.get("可乘坐舱位")
+    if mapping is None and requested in COMBINED_CABIN_SETS:
+        allowed = COMBINED_CABIN_SETS[requested]
+        return [cabin for cabin in CABIN_NAMES if cabin in allowed]
+    mapping = mapping or DEFAULT_CABIN_MAPPING
     allowed = mapping.get(requested)
     if not allowed:
         raise ValueError(f"人员 {person.id} 的可乘坐舱位无法解析: {requested!r}")

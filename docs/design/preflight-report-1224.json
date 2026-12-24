@@ -1,0 +1,797 @@
+{
+  "version": 1,
+  "format": "itinerary_plan",
+  "file_version": "3820d545feb2cba5",
+  "generated_at": "2026-12-25T01:08:00+08:00",
+  "summary": {
+    "blocking": 13,
+    "warning": 8,
+    "info": 4,
+    "legs": 60,
+    "itineraries": 30,
+    "pairs": 15,
+    "active_persons": 308
+  },
+  "issues": [
+    {
+      "severity": "blocking",
+      "code": "capacity_basis_unconfirmed",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "总承运人数/已预订/计划追加"
+        }
+      ],
+      "affected": 15,
+      "message": "可用运力口径未确认:总承运人数、已预订、追加机位及共享航段归并方式会影响求解",
+      "resolution": "确认可用运力公式并版本化;方案级已预订/追加机位不得逐航段重复扣减",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "total_only",
+        "total_minus_reserved",
+        "total_plus_extra",
+        "other"
+      ],
+      "issue_id": "capacity_basis_unconfirmed:d4c338a0"
+    },
+    {
+      "severity": "blocking",
+      "code": "capacity_flex_scope_unconfirmed",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "规则文本"
+        }
+      ],
+      "affected": 15,
+      "message": "“同一口岸同批次多航司”机位弹性适用范围未确认",
+      "resolution": "确认是否仅限多航司场景;未确认前不扩大适用范围",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "multi_airline_only",
+        "all_same_port_batch",
+        "other"
+      ],
+      "issue_id": "capacity_flex_scope_unconfirmed:53fb1698"
+    },
+    {
+      "severity": "blocking",
+      "code": "direct_only_conflict",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "航班号"
+        }
+      ],
+      "affected": 15,
+      "message": "规则要求仅限直航,但全部方案均为转机方案",
+      "resolution": "确认“直航”是指不可转机,还是只能使用给定航班计划",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "direct_only_no_transfer",
+        "provided_plan_only",
+        "other"
+      ],
+      "issue_id": "direct_only_conflict:56769f71"
+    },
+    {
+      "severity": "blocking",
+      "code": "domestic_connection_missing",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "城市"
+        }
+      ],
+      "affected": 243,
+      "message": "规则要求国内联程,243 名活跃人员不在口岸城市,但未提供联程数据",
+      "resolution": "补充国内联程数据,或确认替代口径",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "domestic_connection_missing:45a27c69"
+    },
+    {
+      "severity": "blocking",
+      "code": "flight_batch_missing",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "批次"
+        }
+      ],
+      "affected": 15,
+      "message": "新航班表没有批次列,按批次执行的规则无法运行",
+      "resolution": "确认航班批次;人员批次不能直接替代航班批次",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "flight_batch_missing:37cca543"
+    },
+    {
+      "severity": "blocking",
+      "code": "flight_date_outside_person_window",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "rows": [
+            3,
+            4,
+            5,
+            6,
+            8,
+            9,
+            10,
+            11,
+            13,
+            14,
+            15,
+            16,
+            18,
+            19,
+            20,
+            21,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            32,
+            33,
+            34,
+            35,
+            37,
+            38,
+            39,
+            40,
+            42,
+            43,
+            44,
+            45,
+            47,
+            48,
+            49,
+            50,
+            52,
+            53,
+            54,
+            55,
+            57,
+            58,
+            59,
+            60,
+            62,
+            63,
+            64,
+            65,
+            67,
+            68,
+            69,
+            70,
+            72,
+            73,
+            74,
+            75
+          ],
+          "field": "日期"
+        },
+        {
+          "sheet": "数据源",
+          "field": "规定抵达日期/规定离开日期"
+        }
+      ],
+      "affected": 308,
+      "message": "航班日期 2026-05-23～2026-05-30 不在人员要求窗口 2027-05-24～2027-05-29 内",
+      "resolution": "确认修正航班日期、人员日期或采用其他明确日期口径",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "correct_flight_dates",
+        "correct_person_dates",
+        "other"
+      ],
+      "evidence": {
+        "flight_dates": [
+          "2026-05-23",
+          "2026-05-30"
+        ],
+        "person_window": [
+          "2027-05-24",
+          "2027-05-29"
+        ]
+      },
+      "issue_id": "flight_date_outside_person_window:8dffb820"
+    },
+    {
+      "severity": "blocking",
+      "code": "lcc_status_unknown",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "航空公司"
+        }
+      ],
+      "affected": 15,
+      "message": "廉航限制需要执行,但新格式没有航司廉航属性",
+      "resolution": "补充航司是否廉航及周边城市口径;不得默认非廉航",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "lcc_status_unknown:8b01cbdd"
+    },
+    {
+      "severity": "blocking",
+      "code": "nearest_port_basis_missing",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "店铺城市"
+        }
+      ],
+      "affected": 308,
+      "message": "规则要求最近口岸,但人员表没有店铺城市字段",
+      "resolution": "补充店铺城市与距离口径,或确认改用属地城市/联程指标",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "provide_store_city",
+        "use_home_city",
+        "use_connection_metric",
+        "other"
+      ],
+      "issue_id": "nearest_port_basis_missing:0def5bca"
+    },
+    {
+      "severity": "blocking",
+      "code": "person_household_mapping_missing",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "出席人姓名/户籍号"
+        }
+      ],
+      "affected": 308,
+      "message": "活跃人员缺少户籍/分组映射;人员 ID 不能截取数字前缀或默认一人一户",
+      "resolution": "提供人员 ID → 户籍/分组 ID 映射,或明确确认分组口径",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "person_household_mapping_missing:72685cbe"
+    },
+    {
+      "severity": "blocking",
+      "code": "person_identity_mapping_missing",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "身份/性质"
+        }
+      ],
+      "affected": 308,
+      "message": "活跃人员身份为空或未映射为 ABO/员工;性质不能直接等同身份",
+      "resolution": "提供 性质 → ABO/员工 映射或补充身份列",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "person_identity_mapping_missing:aee236dd"
+    },
+    {
+      "severity": "blocking",
+      "code": "person_rank_mapping_missing",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "职级分类/职级"
+        }
+      ],
+      "affected": 308,
+      "message": "活跃人员职级分类未映射到 VIP1–VIP5,舱位规则无法执行",
+      "resolution": "提供 职级分类 → VIP 等级映射",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": true,
+      "confirmation": null,
+      "issue_id": "person_rank_mapping_missing:c159ed07"
+    },
+    {
+      "severity": "blocking",
+      "code": "shared_leg_terminal_conflict",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 20,
+          "field": "到达城市"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 44,
+          "field": "到达城市"
+        }
+      ],
+      "affected": 2,
+      "message": "AF1025 同一物理候选键但航站楼不同:['2F', 'T6'],确认前不自动归并",
+      "resolution": "确认是否为同一机场/同一物理航班;确认后保留两个来源行及原始航站楼证据",
+      "evidence": {
+        "sheet": "机票方案",
+        "flight_no": "AF1025",
+        "candidate_key": "d2c2411542",
+        "source_rows": [
+          20,
+          44
+        ],
+        "ports": [
+          "北京",
+          "上海"
+        ],
+        "origin_terminals": [
+          "T1",
+          "T1"
+        ],
+        "destination_terminals": [
+          "2F",
+          "T6"
+        ],
+        "status": "unconfirmed"
+      },
+      "confirmable": true,
+      "options": [
+        "same_physical_flight",
+        "different_physical_flights"
+      ],
+      "file_version": "3820d545feb2cba5",
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "shared_leg_terminal_conflict:5ca9e09a"
+    },
+    {
+      "severity": "blocking",
+      "code": "time_window_basis_unconfirmed",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "起飞时间/抵达时间"
+        }
+      ],
+      "affected": 15,
+      "message": "多航程下去程抵达、回程出发的时间窗口径尚未确认",
+      "resolution": "确认去程按最终目的地抵达、回程按目的地始发,或给出其他口径",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "final_destination_arrival_and_origin_departure",
+        "other"
+      ],
+      "issue_id": "time_window_basis_unconfirmed:40551449"
+    },
+    {
+      "severity": "warning",
+      "code": "price_incomplete",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "field": "票价/税费"
+        }
+      ],
+      "affected": 30,
+      "message": "航班资源缺少完整票价/税费,成本只能部分计算,禁止输出“成本最优”结论",
+      "resolution": "补齐价格,或确认在缺少成本目标的情况下继续求解",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": true,
+      "requires_data": false,
+      "confirmation": null,
+      "options": [
+        "provide_prices",
+        "solve_without_cost_objective",
+        "other"
+      ],
+      "issue_id": "price_incomplete:ae2787bd"
+    },
+    {
+      "severity": "warning",
+      "code": "rule_examples_out_of_scope",
+      "source": [
+        {
+          "sheet": "数据源",
+          "field": "规则文本"
+        }
+      ],
+      "affected": 0,
+      "message": "规则示例中的 HU/CA 航班、价格住宿及 Q2/Q3 交付内容不属于本次资源或本期范围",
+      "resolution": "示例不得作为资源或票价进入求解;Q2/Q3 需另行确认立项",
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "rule_examples_out_of_scope:e85f9d50"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 74,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "香港 3 LX2087→LX138 转机时间标注 1h50m,时刻差 6h30",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "香港",
+        "plan_index": 3,
+        "direction": "回程",
+        "previous_flight": "LX2087",
+        "next_flight": "LX138",
+        "annotated": "1h50m",
+        "annotated_minutes": 110,
+        "actual_minutes": 390,
+        "previous_arrival": "2026-05-29T16:00:00",
+        "next_departure": "2026-05-29T22:30:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:07eb79f8"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 25,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "上海 1 EK192→EK302 转机时间标注 1h55m,时刻差 2h20",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "上海",
+        "plan_index": 1,
+        "direction": "回程",
+        "previous_flight": "EK192",
+        "next_flight": "EK302",
+        "annotated": "1h55m",
+        "annotated_minutes": 115,
+        "actual_minutes": 140,
+        "previous_arrival": "2026-05-30T00:55:00",
+        "next_departure": "2026-05-30T03:15:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:122655d8"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 72,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "香港 3 LH797→LH1166 转机时间标注 2h45m,时刻差 3h25",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "香港",
+        "plan_index": 3,
+        "direction": "去程",
+        "previous_flight": "LH797",
+        "next_flight": "LH1166",
+        "annotated": "2h45m",
+        "annotated_minutes": 165,
+        "actual_minutes": 205,
+        "previous_arrival": "2026-05-24T06:10:00",
+        "next_departure": "2026-05-24T09:35:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:295fa906"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 52,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "深圳 1 EK329→EK191 转机时间标注 3h5m,时刻差 2h20",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "深圳",
+        "plan_index": 1,
+        "direction": "去程",
+        "previous_flight": "EK329",
+        "next_flight": "EK191",
+        "annotated": "3h5m",
+        "annotated_minutes": 185,
+        "actual_minutes": 140,
+        "previous_arrival": "2026-05-24T05:05:00",
+        "next_departure": "2026-05-24T07:25:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:770d9925"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 64,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "香港 1 LX2085→LX138 转机时间标注 2h40m,时刻差 2h50",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "香港",
+        "plan_index": 1,
+        "direction": "回程",
+        "previous_flight": "LX2085",
+        "next_flight": "LX138",
+        "annotated": "2h40m",
+        "annotated_minutes": 160,
+        "actual_minutes": 170,
+        "previous_arrival": "2026-05-29T19:40:00",
+        "next_departure": "2026-05-29T22:30:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:82864619"
+    },
+    {
+      "severity": "warning",
+      "code": "transfer_time_mismatch",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 54,
+          "field": "转机时间"
+        }
+      ],
+      "affected": 1,
+      "message": "深圳 1 EK194→EK328 转机时间标注 2h15m,时刻差 3h20",
+      "resolution": "确认采用文件标注值还是航班时刻差;确认前保留原始标注,不自动改值",
+      "evidence": {
+        "port": "深圳",
+        "plan_index": 1,
+        "direction": "回程",
+        "previous_flight": "EK194",
+        "next_flight": "EK328",
+        "annotated": "2h15m",
+        "annotated_minutes": 135,
+        "actual_minutes": 200,
+        "previous_arrival": "2026-05-30T08:05:00",
+        "next_departure": "2026-05-30T11:25:00"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "transfer_time_mismatch:83578dfa"
+    },
+    {
+      "severity": "info",
+      "code": "shared_leg_consistent",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 49,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 54,
+          "field": "航班号"
+        }
+      ],
+      "affected": 2,
+      "message": "EK194 原始字段一致,归并为共享物理航段 PLEG-EK194-20260529-6e20f3",
+      "resolution": "无需确认;容量阶段按一次物理运力计算",
+      "evidence": {
+        "sheet": "机票方案",
+        "flight_no": "EK194",
+        "shared_leg_id": "PLEG-EK194-20260529-6e20f3",
+        "source_rows": [
+          49,
+          54
+        ],
+        "ports": [
+          "广州",
+          "深圳"
+        ],
+        "status": "consistent"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "shared_leg_consistent:099d52ad"
+    },
+    {
+      "severity": "info",
+      "code": "shared_leg_consistent",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 5,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 25,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 59,
+          "field": "航班号"
+        }
+      ],
+      "affected": 3,
+      "message": "EK192 原始字段一致,归并为共享物理航段 PLEG-EK192-20260529-19bd66",
+      "resolution": "无需确认;容量阶段按一次物理运力计算",
+      "evidence": {
+        "sheet": "机票方案",
+        "flight_no": "EK192",
+        "shared_leg_id": "PLEG-EK192-20260529-19bd66",
+        "source_rows": [
+          5,
+          25,
+          59
+        ],
+        "ports": [
+          "北京",
+          "上海",
+          "杭州"
+        ],
+        "status": "consistent"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "shared_leg_consistent:8d8f4320"
+    },
+    {
+      "severity": "info",
+      "code": "shared_leg_consistent",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 4,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 24,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 48,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 53,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 58,
+          "field": "航班号"
+        }
+      ],
+      "affected": 5,
+      "message": "EK191 原始字段一致,归并为共享物理航段 PLEG-EK191-20260524-07a6f9",
+      "resolution": "无需确认;容量阶段按一次物理运力计算",
+      "evidence": {
+        "sheet": "机票方案",
+        "flight_no": "EK191",
+        "shared_leg_id": "PLEG-EK191-20260524-07a6f9",
+        "source_rows": [
+          4,
+          24,
+          48,
+          53,
+          58
+        ],
+        "ports": [
+          "北京",
+          "上海",
+          "广州",
+          "深圳",
+          "杭州"
+        ],
+        "status": "consistent"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "shared_leg_consistent:b08a67a5"
+    },
+    {
+      "severity": "info",
+      "code": "shared_leg_consistent",
+      "source": [
+        {
+          "sheet": "机票方案",
+          "row": 65,
+          "field": "航班号"
+        },
+        {
+          "sheet": "机票方案",
+          "row": 75,
+          "field": "航班号"
+        }
+      ],
+      "affected": 2,
+      "message": "LX138 原始字段一致,归并为共享物理航段 PLEG-LX138-20260529-6c5c19",
+      "resolution": "无需确认;容量阶段按一次物理运力计算",
+      "evidence": {
+        "sheet": "机票方案",
+        "flight_no": "LX138",
+        "shared_leg_id": "PLEG-LX138-20260529-6c5c19",
+        "source_rows": [
+          65,
+          75
+        ],
+        "ports": [
+          "香港",
+          "香港"
+        ],
+        "status": "consistent"
+      },
+      "file_version": "3820d545feb2cba5",
+      "confirmable": false,
+      "requires_data": false,
+      "confirmation": null,
+      "issue_id": "shared_leg_consistent:f4fc1932"
+    }
+  ]
+}

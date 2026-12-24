@@ -1,0 +1,50 @@
+{
+  "format": "itinerary_plan",
+  "sheet": "机票方案",
+  "counts": {
+    "legs": 60,
+    "itineraries": 30,
+    "pairs": 15
+  },
+  "pairs": [
+    {"id": "PAIR-北京-1", "port": "北京", "index": 1, "outbound_rows": [3, 4], "return_rows": [5, 6]},
+    {"id": "PAIR-北京-2", "port": "北京", "index": 2, "outbound_rows": [8, 9], "return_rows": [10, 11]},
+    {"id": "PAIR-北京-3", "port": "北京", "index": 3, "outbound_rows": [13, 14], "return_rows": [15, 16]},
+    {"id": "PAIR-北京-4", "port": "北京", "index": 4, "outbound_rows": [18, 19], "return_rows": [20, 21]},
+    {"id": "PAIR-上海-1", "port": "上海", "index": 1, "outbound_rows": [23, 24], "return_rows": [25, 26]},
+    {"id": "PAIR-上海-2", "port": "上海", "index": 2, "outbound_rows": [27, 28], "return_rows": [29, 30]},
+    {"id": "PAIR-上海-3", "port": "上海", "index": 3, "outbound_rows": [32, 33], "return_rows": [34, 35]},
+    {"id": "PAIR-上海-4", "port": "上海", "index": 4, "outbound_rows": [37, 38], "return_rows": [39, 40]},
+    {"id": "PAIR-上海-5", "port": "上海", "index": 5, "outbound_rows": [42, 43], "return_rows": [44, 45]},
+    {"id": "PAIR-广州-1", "port": "广州", "index": 1, "outbound_rows": [47, 48], "return_rows": [49, 50]},
+    {"id": "PAIR-深圳-1", "port": "深圳", "index": 1, "outbound_rows": [52, 53], "return_rows": [54, 55]},
+    {"id": "PAIR-杭州-1", "port": "杭州", "index": 1, "outbound_rows": [57, 58], "return_rows": [59, 60]},
+    {"id": "PAIR-香港-1", "port": "香港", "index": 1, "outbound_rows": [62, 63], "return_rows": [64, 65]},
+    {"id": "PAIR-香港-2", "port": "香港", "index": 2, "outbound_rows": [67, 68], "return_rows": [69, 70]},
+    {"id": "PAIR-香港-3", "port": "香港", "index": 3, "outbound_rows": [72, 73], "return_rows": [74, 75]}
+  ],
+  "cross_day_outbound": {
+    "PAIR-北京-2": [46165, 46166],
+    "PAIR-上海-2": [46165, 46166],
+    "PAIR-上海-4": [46165, 46166],
+    "PAIR-香港-1": [46165, 46166],
+    "PAIR-香港-3": [46165, 46166]
+  },
+  "turnaround_cases": {
+    "PAIR-杭州-1": {"outbound": [57, 58], "return": [59, 60]},
+    "PAIR-香港-3": {"outbound": [72, 73], "return": [74, 75]}
+  },
+  "skipped_rows": [76],
+  "shared_groups": {
+    "EK191": [4, 24, 48, 53, 58],
+    "EK192": [5, 25, 59],
+    "EK194": [49, 54],
+    "LX138": [65, 75]
+  },
+  "terminal_conflict": {
+    "flight_no": "AF1025",
+    "source_rows": [20, 44],
+    "ports": ["北京", "上海"],
+    "destination_terminals": ["2F", "T6"]
+  }
+}

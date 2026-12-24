@@ -109,6 +109,8 @@ class DomainPack:
     ui_copy: dict[str, str]
     # 默认行为约束集
     default_constraint_types: tuple[str, ...]
+    # 可选资源(如航班域 leg):仅当文档含该键时进入归一化,旧文档保持原键集。
+    optional_resource_keys: tuple[str, ...] = ()
 
 
 _PACKS: dict[str, DomainPack] = {}

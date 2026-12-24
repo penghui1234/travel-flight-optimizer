@@ -32,6 +32,16 @@ from pipeline.resource_schema import (
     normalize_resources_document,
 )
 from pipeline.specs._prompt import build_param_hints
+from pipeline.itinerary import (
+    FORMAT_ITINERARY,
+    FORMAT_LEGACY,
+    build_airline_resources,
+    compute_file_version,
+    detect_itinerary_plan,
+    parse_itinerary_workbook,
+)
+from pipeline.person_semantics import person_attrs_from_row, resolve_person_field
+from pipeline.preflight import build_preflight_report
 
 
 _LOG_PREVIEW_CHARS = 2000
@@ -781,6 +791,59 @@ def _discover_sheet_mapping(rules_path, hb_path):
     hb_profiles = _inspect_workbook(hb_path)
     issues = []
 
+    # 新格式优先按表头特征识别;航司/联程 sheet 缺失是显式状态,不是错误。
+    plan_sheet = detect_itinerary_plan(hb_path)
+    if plan_sheet:
+        data_sheet, issue = _resolve_sheet(
+            rules_profiles,
+            "人员数据源",
+            ("出席人姓名", "城市", "出席意向"),
+            ("数据源",),
+        )
+        if issue:
+            issues.append(issue)
+        rules_sheet = None
+        if data_sheet:
+            rules_sheet, issue = _resolve_rules_sheet(rules_profiles, data_sheet)
+            if issue:
+                issues.append(issue)
+        else:
+            issues.append("规则文本 sheet：无法确认，因为人员数据源尚未被唯一识别。")
+        if issues:
+            details = "\n".join(f"- {issue}" for issue in issues)
+            raise WorkbookLayoutError(
+                "Excel 结构检查失败，系统未猜测缺失或歧义的数据：\n"
+                f"{details}\n\n"
+                f"{_format_workbook_profiles('规则文件（rules）', rules_profiles)}\n"
+                f"{_format_workbook_profiles('航班资源文件（hb）', hb_profiles)}"
+            )
+        return {
+            "version": 2,
+            "format": FORMAT_ITINERARY,
+            "rules": {
+                "rules": rules_sheet["name"],
+                "data": data_sheet["name"],
+            },
+            "hb": {
+                "plan": plan_sheet,
+                "airlines": None,
+                "flights": None,
+                "connections": None,
+            },
+            "headers": {
+                "rules": sorted(rules_sheet["headers"]),
+                "data": sorted(data_sheet["headers"]),
+                "plan": sorted(
+                    next(p["headers"] for p in hb_profiles if p["name"] == plan_sheet)
+                ),
+            },
+            "missing_resources": ["airline", "connection"],
+            "resource_status": {
+                "airline": "pending_confirmation",
+                "connection": "pending_confirmation",
+            },
+        }
+
     data_sheet, issue = _resolve_sheet(
         rules_profiles,
         "人员数据源",
@@ -837,6 +900,7 @@ def _discover_sheet_mapping(rules_path, hb_path):
 
     return {
         "version": 1,
+        "format": FORMAT_LEGACY,
         "rules": {
             "rules": rules_sheet["name"],
             "data": data_sheet["name"],
@@ -882,6 +946,19 @@ def _load_sheet_mapping(session_id):
 
 def _sheet_mapping_prompt(mapping):
     rules = mapping["rules"]
+    if mapping.get("format") == FORMAT_ITINERARY:
+        hb = mapping["hb"]
+        return (
+            "\n\n【本次上传文件的 Excel 结构预检结果】\n"
+            "航班资源为新机票方案格式。必须使用实际 sheet 名称，不要使用固定示例名称。\n"
+            + json.dumps(mapping, ensure_ascii=False, indent=2)
+            + f"\n规则文本：file=rules、sheet={rules['rules']}；"
+            f"人员数据源：file=rules、sheet={rules['data']}；"
+            f"机票方案：file=hb、sheet={hb.get('plan')}。"
+            "\n新格式没有航司标识、航班计划、国内联程三张旧表；对应资源为空/待确认，"
+            "不得继续按旧键取值，也不得自行推断廉航、联程或批次。"
+            "航班资源由系统解析器生成预检报告，未解除阻断项前不得求解。\n"
+        )
     hb = mapping["hb"]
     return (
         "\n\n【本次上传文件的 Excel 结构预检结果】\n"
@@ -894,6 +971,147 @@ def _sheet_mapping_prompt(mapping):
         f"航班计划表：file=hb、sheet={hb['flights']}；"
         f"国内联程表：file=hb、sheet={hb['connections']}。\n"
     )
+
+
+def _session_file_version(session_id, *paths):
+    """绑定上传对象版本/时间;重新上传后旧确认自动失效。"""
+    stamps = []
+    for filename in ("rules.xlsx", "hb.xlsx"):
+        try:
+            head = s3.head_object(Bucket=BUCKET, Key=f"sessions/{session_id}/{filename}")
+            stamp = head.get("VersionId") or head.get("LastModified")
+            stamps.append(str(stamp))
+        except Exception:
+            stamps.append("unknown")
+    return compute_file_version(*paths, salt="|".join(stamps))
+
+
+def _read_rules_text(rules_path, sheet_name):
+    import pandas as pd
+
+    frame = pd.read_excel(rules_path, sheet_name=sheet_name, header=None, engine="openpyxl")
+    return "\n".join(
+        str(value).strip()
+        for value in frame.to_numpy().ravel()
+        if value is not None and str(value).strip() and str(value).strip().lower() != "nan"
+    )
+
+
+def _extract_persons_for_itinerary(rules_path, sheet_name):
+    import pandas as pd
+
+    frame = pd.read_excel(rules_path, sheet_name=sheet_name, engine="openpyxl")
+    persons = []
+    conflicts = []
+    for _, row in frame.iterrows():
+        raw_id = row.get("出席人姓名")
+        if raw_id is None or (isinstance(raw_id, float) and pd.isna(raw_id)):
+            continue
+        person_id = str(raw_id).strip()
+        if not person_id or person_id.lower() in {"nan", "none", "null"} or person_id.startswith("共"):
+            continue
+        attrs, found = person_attrs_from_row(row.to_dict())
+        conflicts.extend(f"{person_id}: {item}" for item in found)
+        if attrs.get("批次") is not None:
+            try:
+                attrs["批次"] = int(float(attrs["批次"]))
+            except (TypeError, ValueError):
+                pass
+        persons.append({"id": person_id, "attrs": attrs})
+    if conflicts:
+        raise WorkbookLayoutError(
+            "人员标准列与别名列冲突，系统未静默取值：\n"
+            + "\n".join(f"- {item}" for item in conflicts[:50])
+        )
+    return persons
+
+
+def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
+    """新格式提取:解析 + 预检 + 统一资源投影,不进入求解。"""
+    file_version = _session_file_version(session_id, rules_path, hb_path)
+    parse_result = parse_itinerary_workbook(
+        hb_path,
+        sheet_name=mapping["hb"]["plan"],
+        file_version=file_version,
+    )
+    persons = _extract_persons_for_itinerary(
+        rules_path, mapping["rules"]["data"]
+    )
+    rules_text = _read_rules_text(rules_path, mapping["rules"]["rules"])
+    report = build_preflight_report(
+        parse_result,
+        persons,
+        file_version=file_version,
+        rules_text=rules_text,
+        person_sheet=mapping["rules"]["data"],
+    )
+    airlines = build_airline_resources(parse_result)
+    resources = parse_result.resource_document(persons=persons, airlines=airlines)
+
+    # 只校验结构/引用;活跃人员映射缺失由预检门禁表达,不在此伪造默认值。
+    structural = normalize_resources_document({
+        "version": 2,
+        "resources": {
+            "person": [],
+            "leg": resources["resources"]["leg"],
+            "flight": resources["resources"]["flight"],
+            "flight_pair": resources["resources"]["flight_pair"],
+            "connection": [],
+            "airline": airlines,
+        },
+    })
+
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/people_llm.json",
+        Body=json.dumps(persons, ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/flights_llm.json",
+        Body=json.dumps({
+            "flights": structural["resources"]["flight"],
+            "flight_pairs": structural["resources"]["flight_pair"],
+            "legs": structural["resources"]["leg"],
+        }, ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/connections_llm.json",
+        Body=json.dumps({"connections": []}, ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/lcc_llm.json",
+        Body=json.dumps(structural["resources"]["airline"], ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/preflight_report.json",
+        Body=json.dumps(report, ensure_ascii=False, indent=2, default=str),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/itinerary_manifest.json",
+        Body=json.dumps(parse_result.manifest(), ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    summary = (
+        f"✅ 新格式解析完成！\n"
+        f"Leg: {len(parse_result.legs)} 条\n"
+        f"Itinerary: {len(parse_result.itineraries)} 条\n"
+        f"Pair: {len(parse_result.pairs)} 对\n"
+        f"活跃人员: {report['summary']['active_persons']} 人\n"
+        f"预检阻断: {report['summary']['blocking']} 项，"
+        f"警告: {report['summary']['warning']} 项\n"
+        "未解除阻断项前不得进入求解。"
+    )
+    return _result(summary)
 
 
 def _extract_all_resources(args):
@@ -916,12 +1134,25 @@ def _extract_all_resources(args):
         mapping = _discover_sheet_mapping(rules_path, hb_path)
         _persist_sheet_mapping(session_id, mapping)
 
+        if mapping.get("format") == FORMAT_ITINERARY:
+            return _extract_itinerary_plan_resources(
+                session_id, rules_path, hb_path, mapping
+            )
+
         # 1. 提取人员（所有行，跳过汇总行）
         df_people = pd.read_excel(
             rules_path,
             sheet_name=mapping["rules"]["data"],
             engine="openpyxl",
         )
+        def _legacy_person_field(row, canonical):
+            value, _source, conflicts = resolve_person_field(row, canonical)
+            if conflicts:
+                raise WorkbookLayoutError(
+                    "人员标准列与别名列冲突，系统未静默取值：" + "；".join(conflicts)
+                )
+            return value
+
         persons = []
         for _, row in df_people.iterrows():
             raw_person_id = row.get("出席人姓名")
@@ -942,12 +1173,12 @@ def _extract_all_resources(args):
                     "属地城市": str(row.get("城市", "")).strip() if pd.notna(row.get("城市")) else None,
                     "性质": str(row.get("性质", "")).strip() if pd.notna(row.get("性质")) else None,
                     "出席意向": str(row.get("出席意向", "")).strip() if pd.notna(row.get("出席意向")) else None,
-                    "国际交通": str(row.get("国际交通选择", "")).strip() if pd.notna(row.get("国际交通选择")) else None,
+                    "国际交通": _legacy_person_field(row, "国际交通"),
                     "餐食": str(row.get("餐食选择", "")).strip() if pd.notna(row.get("餐食选择")) else None,
                     "批次": int(float(row.get("批次", 0))) if pd.notna(row.get("批次")) and isinstance(row.get("批次"), (int, float)) else None,
                     "职级": str(row.get("职级分类", "")).strip() if pd.notna(row.get("职级分类")) else None,
                     "身份": str(row.get("身份", "")).strip() if pd.notna(row.get("身份")) else None,
-                    "可乘坐舱位": str(row.get("可乘坐舱位", "")).strip() if pd.notna(row.get("可乘坐舱位")) else None,
+                    "可乘坐舱位": _legacy_person_field(row, "可乘坐舱位"),
                     "身份备注": str(row.get("身份备注", "")).strip() if pd.notna(row.get("身份备注")) else None,
                     "出境口岸": int(float(row.get("出境口岸", 0))) if pd.notna(row.get("出境口岸")) and isinstance(row.get("出境口岸"), (int, float)) else None,
                     "户籍号": household_id,
