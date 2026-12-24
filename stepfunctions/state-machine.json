@@ -172,7 +172,10 @@
         "solveStatus": "{% $states.result.Payload.status %}",
         "numAssigned": "{% $states.result.Payload.num_assigned ? $states.result.Payload.num_assigned : 0 %}",
         "convenienceScore": "{% $states.result.Payload.convenience_score ? $states.result.Payload.convenience_score : 0 %}",
-        "costScore": "{% $states.result.Payload.cost_score ? $states.result.Payload.cost_score : 0 %}",
+        "costScore": "{% $states.result.Payload.cost_score %}",
+        "costComplete": "{% $states.result.Payload.cost_complete = false ? false : true %}",
+        "costOptimization": "{% $states.result.Payload.cost_optimization ? $states.result.Payload.cost_optimization : 'optimized' %}",
+        "costReason": "{% $states.result.Payload.cost_reason ? $states.result.Payload.cost_reason : '' %}",
         "solveMessage": "{% $states.result.Payload.message ? $states.result.Payload.message : '' %}",
         "solveReasons": "{% $states.result.Payload.reasons_text ? $states.result.Payload.reasons_text : '' %}"
       },
@@ -205,7 +208,7 @@
       "Arguments": {
         "Bucket": "__BUCKET__",
         "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
-        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $costScore & \"}\" %}",
+        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $string($costScore) & \",\\\"cost_complete\\\":\" & $string($costComplete) & \",\\\"cost_optimization\\\":\\\"\" & $costOptimization & \",\\\"cost_reason\\\":\\\"\" & $costReason & \"}\" %}",
         "ContentType": "application/json"
       },
       "Next": "WaitForReviewDecision"

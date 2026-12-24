@@ -21,7 +21,14 @@ sys.path.insert(0, "/var/task")
 
 
 def _assert_preflight_allows_solve(session_id, tmpdir):
-    """服务端求解门禁:预检报告存在时,未解除阻断项不得求解。"""
+    """服务端求解门禁:预检报告存在时,未解除阻断项/缺价模式不得求解。
+
+    返回同一 file_version 派生的有效求解配置;旧格式任务没有报告时返回 None。
+    """
+    from pipeline.effective import (
+        COST_UNRESOLVED,
+        derive_effective_config,
+    )
     from pipeline.preflight import (
         PreflightBlockedError,
         assert_can_solve,
@@ -35,7 +42,7 @@ def _assert_preflight_allows_solve(session_id, tmpdir):
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code")
         if code in {"404", "NoSuchKey", "NotFound"}:
-            return  # 旧格式任务没有预检报告。
+            return None  # 旧格式任务没有预检报告。
         raise
     report = json.loads(report_path.read_text(encoding="utf-8"))
     store = None
@@ -52,9 +59,26 @@ def _assert_preflight_allows_solve(session_id, tmpdir):
     if store is None:
         store = new_confirmation_store(report.get("file_version", ""))
     try:
-        assert_can_solve(report, store)
+        state = assert_can_solve(report, store)
     except PreflightBlockedError as exc:
         raise ValueError(f"预检阻断项未解除，Solver 拒绝执行：{exc}") from exc
+
+    for issue in state.get("issues", []):
+        if issue.get("code") == "price_incomplete" and not issue.get("resolved"):
+            raise ValueError(
+                "缺票价模式未确认，Solver 拒绝执行:"
+                "请先补齐价格或确认在缺少成本目标的情况下继续求解"
+            )
+
+    config = derive_effective_config(report, store)
+    if config.capacity_basis != "total_only":
+        raise ValueError(
+            f"容量公式未启用或未确认:{config.capacity_basis};"
+            "阶段二只支持 total_only"
+        )
+    if config.cost_mode == COST_UNRESOLVED:
+        raise ValueError(config.cost_reason or "缺价模式未确认,禁止求解")
+    return config
 
 
 def handler(event, context):
@@ -77,7 +101,7 @@ def handler(event, context):
         for fname in ["constraints.json", "resources.json"]:
             s3.download_file(BUCKET, f"{prefix}/{fname}", str(tmpdir / fname))
 
-        _assert_preflight_allows_solve(session_id, tmpdir)
+        effective_config = _assert_preflight_allows_solve(session_id, tmpdir)
 
         # 动态导入（打包在 Lambda zip 中）
         from pipeline.constraints import load_constraints
@@ -104,13 +128,23 @@ def handler(event, context):
         # 默认 300s/阶段，配合 Lambda 900s 超时为大数据集留足空间；
         # 可用环境变量 SOLVER_TIME_LIMIT_SEC 调整。
         time_limit = float(os.environ.get("SOLVER_TIME_LIMIT_SEC", "300"))
-        result = solve(constraints, resources, time_limit_sec=time_limit)
+        result = solve(
+            constraints,
+            resources,
+            time_limit_sec=time_limit,
+            effective_config=effective_config,
+        )
 
         if isinstance(result, InfeasibilityReport):
             sol_path = tmpdir / "solution.csv"
             stats_path = tmpdir / "stats.csv"
             write_infeasible_solution_csv(result, resources, sol_path)
-            write_stats_csv(Solution([], 0, 0, "INFEASIBLE"), resources, stats_path)
+            write_stats_csv(
+                Solution([], 0, 0, "INFEASIBLE"),
+                resources,
+                stats_path,
+                effective_config=effective_config,
+            )
 
             solution_key = f"{prefix}/solution.csv"
             stats_key = f"{prefix}/stats.csv"
@@ -128,6 +162,9 @@ def handler(event, context):
                 "num_assigned": 0,
                 "convenience_score": 0,
                 "cost_score": 0,
+                "cost_complete": True,
+                "cost_optimization": "not_run_infeasible",
+                "cost_reason": "",
                 "solution_key": solution_key,
                 "stats_key": stats_key,
             }
@@ -141,8 +178,14 @@ def handler(event, context):
             sol_path,
             constraints=constraints,
             constraints_source=constraints_source,
+            effective_config=effective_config,
         )
-        write_stats_csv(result, resources, stats_path)
+        write_stats_csv(
+            result,
+            resources,
+            stats_path,
+            effective_config=effective_config,
+        )
 
         solution_key = f"{prefix}/solution.csv"
         stats_key = f"{prefix}/stats.csv"
@@ -154,6 +197,9 @@ def handler(event, context):
             "num_assigned": len(result.assignments),
             "convenience_score": result.convenience_score,
             "cost_score": result.cost_score,
+            "cost_complete": result.cost_complete,
+            "cost_optimization": result.cost_optimization,
+            "cost_reason": result.cost_reason,
             "solution_key": solution_key,
             "stats_key": stats_key,
         }

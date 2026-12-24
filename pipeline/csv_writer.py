@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from .constraints import ConstraintIR, ConstraintType
+from .effective import (
+    EffectiveConfig,
+    EffectiveLegView,
+    build_effective_leg_view,
+    format_cents,
+    itinerary_cabin_cost_parts,
+    pair_cabin_cost,
+)
 from .resources import CABIN_NAMES, ResourceSet, allowed_cabins, cabin_rank, filter_active_persons, resolve_cabin, load_resources
 from .solver import Assignment, InfeasibilityReport, Solution
 
@@ -40,6 +48,7 @@ def _evaluate_rule(
     assignments_by_person: dict[str, Assignment],
     usage: dict[tuple[str, str], int],
     connections: list[dict[str, Any]],
+    view: EffectiveLegView | None = None,
 ) -> bool | None:
     """Evaluate only semantics implemented by the compiler; None means unknown."""
     attrs = person_attrs.get(assignment.person_id, {})
@@ -89,6 +98,31 @@ def _evaluate_rule(
         return len(ports) == 1
 
     if ctype in {ConstraintType.CAPACITY, ConstraintType.CAPACITY_RATIO}:
+        if view is not None:
+            physical_ids = (
+                view.flight_legs.get(assignment.outbound_flight, [])
+                + view.flight_legs.get(assignment.return_flight, [])
+            )
+            if not physical_ids:
+                return None
+            for physical_id in physical_ids:
+                physical = view.by_id.get(physical_id)
+                if physical is None:
+                    return None
+                capacity = physical.capacities.get(assignment.cabin)
+                if capacity is None:
+                    return None
+                if physical.legacy_projected and capacity <= 0:
+                    continue
+                limit = capacity
+                if ctype == ConstraintType.CAPACITY_RATIO:
+                    ratio = params.get("max_ratio")
+                    if not isinstance(ratio, (int, float)):
+                        return None
+                    limit = int(capacity * ratio)
+                if usage.get((physical_id, assignment.cabin), 0) > limit:
+                    return False
+            return True
         for fid, fattrs in ((assignment.outbound_flight, outbound), (assignment.return_flight, ret)):
             capacity = fattrs.get("总机位", {}).get(assignment.cabin)
             if not isinstance(capacity, (int, float)) or capacity <= 0:
@@ -106,28 +140,63 @@ def _evaluate_rule(
     if ctype == ConstraintType.POOL_CAPACITY_WITH_TOLERANCE:
         out_port = _normalise_port(outbound.get("口岸", ""))
         batch = outbound.get("批次", 0)
-        pool_flights = [
-            (fid, fattrs) for fid, fattrs in flight_attrs.items()
-            if fattrs.get("方向") == "去程"
-            and _normalise_port(fattrs.get("口岸", "")) == out_port
-            and fattrs.get("批次", 0) == batch
-        ]
-        if not pool_flights:
+        pool_physical: list[str] = []
+        for fid, fattrs in flight_attrs.items():
+            if fattrs.get("方向") != "去程":
+                continue
+            if _normalise_port(fattrs.get("口岸", "")) != out_port:
+                continue
+            if fattrs.get("批次", 0) != batch:
+                continue
+            if view is not None:
+                for physical_id in view.flight_legs.get(fid, []):
+                    if physical_id not in pool_physical:
+                        pool_physical.append(physical_id)
+            elif fid not in pool_physical:
+                pool_physical.append(fid)
+        if not pool_physical:
             return None
-        total_capacity = sum(
-            fattrs.get("总机位", {}).get(assignment.cabin, 0)
-            for _, fattrs in pool_flights
-        )
+        total_capacity = 0
+        for physical_id in pool_physical:
+            if view is not None:
+                capacity = view.by_id[physical_id].capacities.get(assignment.cabin)
+            else:
+                capacity = flight_attrs.get(physical_id, {}).get("总机位", {}).get(
+                    assignment.cabin, 0
+                )
+            if capacity is None:
+                return None
+            total_capacity += capacity
         tolerance = params.get("tolerance", 10)
         if not isinstance(tolerance, (int, float)):
             return None
-        used = sum(usage.get((fid, assignment.cabin), 0) for fid, _ in pool_flights)
+        used = sum(usage.get((physical_id, assignment.cabin), 0) for physical_id in pool_physical)
         return used <= total_capacity + tolerance
 
     if ctype == ConstraintType.FORBIDDEN_FOR_SUBSET:
         exception = params.get("exception", {}).get("属地城市_in", [])
-        is_lcc = bool(outbound.get("是否廉航"))
+        if view is not None:
+            lcc_values = []
+            for fid in (assignment.outbound_flight, assignment.return_flight):
+                for physical_id in view.flight_legs.get(fid, []):
+                    physical = view.by_id.get(physical_id)
+                    if physical is None:
+                        continue
+                    value = physical.attrs.get("是否廉航")
+                    if value is None:
+                        value = flight_attrs.get(fid, {}).get("是否含廉航")
+                    lcc_values.append(value)
+            if any(value is True for value in lcc_values):
+                is_lcc = True
+            elif any(value is None for value in lcc_values):
+                is_lcc = None
+            else:
+                is_lcc = False
+        else:
+            is_lcc = bool(outbound.get("是否廉航"))
         if attrs.get("属地城市") in exception:
+            return None
+        if is_lcc is None:
             return None
         return not is_lcc
 
@@ -223,11 +292,24 @@ def _evaluate_rule(
 
     if ctype == ConstraintType.Y_ONLY_PORT_FALLBACK:
         port_caps: dict[str, dict[str, float]] = {}
-        for fattrs in flight_attrs.values():
+        seen_by_port: dict[str, set[str]] = {}
+        for fid, fattrs in flight_attrs.items():
             port = _normalise_port(fattrs.get("口岸", ""))
             caps = port_caps.setdefault(port, {"F": 0, "C": 0, "Y": 0})
-            for cabin in CABIN_NAMES:
-                caps[cabin] += fattrs.get("总机位", {}).get(cabin, 0)
+            seen = seen_by_port.setdefault(port, set())
+            if view is not None:
+                physical_ids = view.flight_legs.get(fid, [])
+            else:
+                physical_ids = [fid]
+            for physical_id in physical_ids:
+                if physical_id in seen:
+                    continue
+                seen.add(physical_id)
+                for cabin in CABIN_NAMES:
+                    if view is not None:
+                        caps[cabin] += view.by_id[physical_id].capacities.get(cabin) or 0
+                    else:
+                        caps[cabin] += fattrs.get("总机位", {}).get(cabin, 0)
         y_only = {
             port for port, caps in port_caps.items()
             if caps["Y"] > 0 and caps["F"] == 0 and caps["C"] == 0
@@ -244,6 +326,7 @@ def build_rule_evidence(
     resources: ResourceSet,
     constraints: list[ConstraintIR] | None,
     constraints_source: str,
+    effective_config: EffectiveConfig | None = None,
 ) -> dict[str, dict[str, str]]:
     """Build evidence only from constraints actually passed to the solver."""
     empty = {
@@ -257,6 +340,7 @@ def build_rule_evidence(
     if not constraints:
         return empty
 
+    view = build_effective_leg_view(resources, effective_config)
     person_attrs = {p.id: p.attrs for p in resources.persons}
     flight_attrs = {f.id: f.attrs for f in resources.flights}
     pair_attrs = {p.id: p.attrs for p in resources.flight_pairs}
@@ -264,8 +348,8 @@ def build_rule_evidence(
     assignments_by_person = {a.person_id: a for a in solution.assignments}
     usage: dict[tuple[str, str], int] = {}
     for a in solution.assignments:
-        usage[(a.outbound_flight, a.cabin)] = usage.get((a.outbound_flight, a.cabin), 0) + 1
-        usage[(a.return_flight, a.cabin)] = usage.get((a.return_flight, a.cabin), 0) + 1
+        for physical_id in view.pair_legs.get(a.flight_pair_id, []):
+            usage[(physical_id, a.cabin)] = usage.get((physical_id, a.cabin), 0) + 1
 
     for assignment in solution.assignments:
         result = empty[assignment.person_id]
@@ -276,7 +360,7 @@ def build_rule_evidence(
         for constraint in constraints:
             verdict = _evaluate_rule(
                 assignment, constraint, person_attrs, flight_attrs, pair_attrs,
-                assignments_by_person, usage, connection_attrs,
+                assignments_by_person, usage, connection_attrs, view=view,
             )
             if verdict is True:
                 matched.append(_rule_ref(constraint))
@@ -352,23 +436,172 @@ def write_infeasible_solution_csv(
         writer.writerows(rows)
 
 
+def _is_new_format(resources: ResourceSet) -> bool:
+    return any(flight.attrs.get("leg_ids") for flight in resources.flights)
+
+
+def _physical_display_name(view: EffectiveLegView, physical_id: str) -> str:
+    physical = view.by_id[physical_id]
+    return str(physical.attrs.get("航班号") or physical.id)
+
+
+def _leg_display_text(view: EffectiveLegView, physical_id: str) -> str:
+    attrs = view.by_id[physical_id].attrs
+    flight_no = _physical_display_name(view, physical_id)
+    date = attrs.get("日期", "")
+    origin = attrs.get("出发", "")
+    destination = attrs.get("到达", "")
+    dep = attrs.get("起飞", "")
+    arr = attrs.get("抵达", "")
+    return f"{flight_no} {date} {origin}→{destination} {dep}-{arr}".strip()
+
+
+def _first_leg_attrs(view: EffectiveLegView, itinerary_id: str) -> dict[str, Any]:
+    physical_ids = view.flight_legs.get(itinerary_id, [])
+    if not physical_ids:
+        return {}
+    return view.by_id[physical_ids[0]].attrs
+
+
+def _first_leg_airline(view: EffectiveLegView, itinerary_id: str) -> str:
+    attrs = _first_leg_attrs(view, itinerary_id)
+    airline = attrs.get("航司")
+    if airline:
+        return str(airline)
+    names = attrs.get("航空公司")
+    if names:
+        return str(names).splitlines()[0]
+    return ""
+
+
+def _new_format_cost_fields(
+    view: EffectiveLegView,
+    resources: ResourceSet,
+    pair: Any,
+    cabin: str,
+    solution: Solution,
+) -> dict[str, Any]:
+    """新格式方向票价/税费与完整成本;缺价留空,绝不写 0。"""
+    outbound_id = str(pair.attrs.get("outbound", ""))
+    return_id = str(pair.attrs.get("return", ""))
+    ob_price, ob_tax, ob_reason = itinerary_cabin_cost_parts(
+        view, resources, outbound_id, cabin
+    )
+    rt_price, rt_tax, rt_reason = itinerary_cabin_cost_parts(
+        view, resources, return_id, cabin
+    )
+    total, total_reason = pair_cabin_cost(view, resources, pair, cabin)
+    complete = (
+        solution.cost_complete
+        and ob_price is not None
+        and rt_price is not None
+        and total is not None
+    )
+    reason = ""
+    if not complete:
+        reason = solution.cost_reason or "；".join(
+            item for item in (ob_reason, rt_reason, total_reason) if item
+        ) or "成本未知"
+    return {
+        "去程票价": format_cents(ob_price) if complete else "",
+        "去程税费": format_cents(ob_tax) if complete else "",
+        "回程票价": format_cents(rt_price) if complete else "",
+        "回程税费": format_cents(rt_tax) if complete else "",
+        "总费用": format_cents(total) if complete else "",
+        "成本完整": "true" if complete else "false",
+        "成本说明": reason,
+    }
+
+
 def write_solution_csv(
     solution: Solution,
     resources: ResourceSet,
     path: Path,
     constraints: list[ConstraintIR] | None = None,
     constraints_source: str = "未提供核对规则",
+    effective_config: EffectiveConfig | None = None,
 ) -> None:
-    """Write per-person assignment CSV with evidence from active constraints."""
-    evidence = build_rule_evidence(solution, resources, constraints, constraints_source)
+    """Write per-person assignment CSV with evidence from active constraints.
+
+    新格式追加完整有序航段和成本完整性;旧格式列集合、顺序、值、BOM 不变。
+    """
+    view = build_effective_leg_view(resources, effective_config)
+    evidence = build_rule_evidence(
+        solution, resources, constraints, constraints_source, effective_config
+    )
     person_attrs = {p.id: p.attrs for p in resources.persons}
     flight_attrs = {f.id: f.attrs for f in resources.flights}
+    pair_attrs = {p.id: p.attrs for p in resources.flight_pairs}
+    pair_resources = {p.id: p for p in resources.flight_pairs}
+    new_format = _is_new_format(resources)
 
     rows = []
     for a in solution.assignments:
         pa = person_attrs.get(a.person_id, {})
         ob = flight_attrs.get(a.outbound_flight, {})
         rt = flight_attrs.get(a.return_flight, {})
+        pair = pair_attrs.get(a.flight_pair_id, {})
+
+        if new_format:
+            ob_first = _first_leg_attrs(view, a.outbound_flight)
+            rt_first = _first_leg_attrs(view, a.return_flight)
+            cost_fields = _new_format_cost_fields(
+                view, resources, pair_resources[a.flight_pair_id], a.cabin, solution
+            )
+            row = {
+                "人员ID": a.person_id,
+                "城市群": pa.get("城市群", ""),
+                "属地城市": pa.get("属地城市", ""),
+                "户籍号": pa.get("户籍号", ""),
+                "性质": pa.get("性质", ""),
+                "身份": pa.get("身份", ""),
+                "职级": pa.get("职级", ""),
+                "批次": pa.get("批次", ""),
+                "口岸": a.port,
+                "舱位": a.cabin,
+                "去程航班": _physical_display_name(
+                    view, view.flight_legs[a.outbound_flight][0]
+                ) if view.flight_legs.get(a.outbound_flight) else "",
+                "去程航司": _first_leg_airline(view, a.outbound_flight),
+                "去程起飞": ob_first.get("起飞", ""),
+                "去程抵达": ob_first.get("抵达", ""),
+                "回程航班": _physical_display_name(
+                    view, view.flight_legs[a.return_flight][0]
+                ) if view.flight_legs.get(a.return_flight) else "",
+                "回程航司": _first_leg_airline(view, a.return_flight),
+                "回程起飞": rt_first.get("起飞", ""),
+                "回程抵达": rt_first.get("抵达", ""),
+                "去程票价": cost_fields["去程票价"],
+                "去程税费": cost_fields["去程税费"],
+                "回程票价": cost_fields["回程票价"],
+                "回程税费": cost_fields["回程税费"],
+                "总费用": cost_fields["总费用"],
+                "方案序号": pair.get("方案序号", ""),
+                "去程航段列表": " | ".join(
+                    _leg_display_text(view, physical_id)
+                    for physical_id in view.flight_legs.get(a.outbound_flight, [])
+                ),
+                "回程航段列表": " | ".join(
+                    _leg_display_text(view, physical_id)
+                    for physical_id in view.flight_legs.get(a.return_flight, [])
+                ),
+                "航司列表": "/".join(
+                    dict.fromkeys(
+                        [
+                            _first_leg_airline(view, a.outbound_flight),
+                            _first_leg_airline(view, a.return_flight),
+                        ]
+                    )
+                ),
+                "成本完整": cost_fields["成本完整"],
+                "成本说明": cost_fields["成本说明"],
+                "规则来源": constraints_source,
+                "对应规则依据": evidence.get(a.person_id, {}).get("matched", ""),
+                "规则校验未通过": evidence.get(a.person_id, {}).get("failed", ""),
+                "未自动判定规则": evidence.get(a.person_id, {}).get("unknown", ""),
+            }
+            rows.append(row)
+            continue
 
         price = ob.get("团队票价", {}).get(a.cabin, 0)
         tax = ob.get("税费", 0)
@@ -417,24 +650,62 @@ def write_stats_csv(
     solution: Solution,
     resources: ResourceSet,
     path: Path,
+    effective_config: EffectiveConfig | None = None,
 ) -> None:
-    """Write per-flight seat statistics CSV."""
-    flight_attrs = {f.id: f.attrs for f in resources.flights}
+    """Write per-flight seat statistics CSV.
 
-    # Count assignments per flight per cabin
-    usage: dict[str, dict[str, int]] = {}
+    新格式按物理航班一行,容量/占用与求解器共用有效物理航段视图;
+    旧格式保持原列集合、顺序与逐逻辑航班行。
+    """
+    view = build_effective_leg_view(resources, effective_config)
+    usage: dict[tuple[str, str], int] = {}
     for a in solution.assignments:
-        for fid in [a.outbound_flight, a.return_flight]:
-            if fid not in usage:
-                usage[fid] = {"F": 0, "C": 0, "Y": 0}
-            usage[fid][a.cabin] += 1
+        for physical_id in view.pair_legs.get(a.flight_pair_id, []):
+            usage[(physical_id, a.cabin)] = usage.get((physical_id, a.cabin), 0) + 1
+
+    if _is_new_format(resources):
+        rows = []
+        for physical in view.physical_legs:
+            fa = physical.attrs
+            row = {
+                "航班号": _physical_display_name(view, physical.id),
+                "航司": fa.get("航司") or "",
+                "口岸": fa.get("口岸", ""),
+                "方向": fa.get("方向", ""),
+                "日期": fa.get("日期", ""),
+                "起飞": fa.get("起飞", ""),
+                "抵达": fa.get("抵达", ""),
+                "物理航段ID": physical.id,
+                "来源行": "/".join(
+                    str(source.get("来源行", "")) for source in physical.sources
+                ),
+            }
+            for cabin in CABIN_NAMES:
+                cap = physical.capacities.get(cabin)
+                u = usage.get((physical.id, cabin), 0)
+                row[f"{cabin}舱总机位"] = "" if cap is None else cap
+                row[f"{cabin}舱已分配"] = u
+                row[f"{cabin}舱剩余"] = "" if cap is None else cap - u
+                row[f"{cabin}舱缺口"] = 0 if cap is None else max(0, u - cap)
+            rows.append(row)
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else [])
+            writer.writeheader()
+            writer.writerows(rows)
+        return
 
     rows = []
+    legacy_usage: dict[str, dict[str, int]] = {}
+    for a in solution.assignments:
+        for fid in (a.outbound_flight, a.return_flight):
+            if fid not in legacy_usage:
+                legacy_usage[fid] = {"F": 0, "C": 0, "Y": 0}
+            legacy_usage[fid][a.cabin] += 1
     for f in resources.flights:
         fid = f.id
         fa = f.attrs
         caps = fa.get("总机位", {})
-        used = usage.get(fid, {"F": 0, "C": 0, "Y": 0})
+        used = legacy_usage.get(fid, {"F": 0, "C": 0, "Y": 0})
         row = {
             "航班号": fid,
             "航司": fa.get("航司", ""),
