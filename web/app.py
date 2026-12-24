@@ -32,8 +32,10 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # 供 rule_platf
 from pipeline.resource_schema import ResourceValidationError, normalize_resources_document
 from pipeline.preflight import (
     StaleConfirmationError,
+    append_audit_event,
     confirm_issue,
     evaluate_preflight,
+    invalidate_confirmations,
     new_confirmation_store,
 )
 from pipeline.rule_store import ProfileNotFoundError
@@ -189,6 +191,168 @@ def _preflight_block(sid):
     if state and not state["can_solve"]:
         return state
     return None
+
+
+def _preflight_gate(sid):
+    """Web 规则/资源/求解入口门禁:阻断项、缺价模式、转机时间差异均须解除。"""
+    state = _preflight_state(sid)
+    if state and not state["gate_can_pass"]:
+        return state
+    return None
+
+
+def _preflight_gate_message(state):
+    """面向审核人员的中文阻断原因,不只返回问题代码。"""
+    reasons = state.get("gate_reasons") or [
+        f"{item.get('message', item.get('code'))}"
+        f"（处理：{item.get('resolution', '请确认或补充数据')}）"
+        for item in state.get("gate_issues", [])
+    ]
+    return "预检未通过，不能继续：" + "；".join(reasons)
+
+
+def _append_preflight_audit(sid, event):
+    """确认/失效审计写入会话产物 preflight_audit.json。"""
+    log = _load_s3_json(f"sessions/{sid}/preflight_audit.json")
+    log = append_audit_event(log, event)
+    _put_s3_json(f"sessions/{sid}/preflight_audit.json", log)
+    return log
+
+
+def _ensure_current_confirmation_store(sid, report, store, *, actor):
+    """确认前确保存储属于当前文件版本;旧版本确认作废并保留审计。"""
+    if store and store.get("file_version") == report.get("file_version"):
+        return store, False
+    store = invalidate_confirmations(
+        store,
+        str(report.get("file_version") or ""),
+        reason="重新上传航班文件,旧确认已失效",
+        invalidated_by=actor,
+    )
+    _put_s3_json(f"sessions/{sid}/preflight_confirmations.json", store)
+    if store.get("audit"):
+        _append_preflight_audit(sid, store["audit"][-1])
+    return store, True
+
+
+def _is_itinerary_resources(resources):
+    """新格式统一资源含 leg/行程;旧格式没有这些字段。"""
+    if not isinstance(resources, dict):
+        return False
+    payload = resources.get("resources", resources)
+    if payload.get("leg"):
+        return True
+    for flight in payload.get("flight", []) or []:
+        attrs = flight.get("attrs", flight) or {}
+        if attrs.get("行程类型") == "itinerary" or attrs.get("leg_ids"):
+            return True
+    return False
+
+
+def _itinerary_resource_view(resources, preflight=None):
+    """把新格式 leg/flight/flight_pair 投影为页面方案分组;旧格式返回空视图。"""
+    empty = {"is_itinerary": False, "ports": [], "counts": {}}
+    if not _is_itinerary_resources(resources):
+        return empty
+    payload = resources.get("resources", resources)
+    legs = {
+        str(item.get("id")): (item.get("attrs") or {})
+        for item in payload.get("leg", []) or []
+    }
+    flights = {
+        str(item.get("id")): (item.get("attrs") or {})
+        for item in payload.get("flight", []) or []
+    }
+    issues = (preflight or {}).get("issues", []) or []
+    ports = []
+    port_index = {}
+
+    def _leg_rows(flight_id):
+        attrs = flights.get(str(flight_id), {})
+        rows = []
+        for leg_id in attrs.get("leg_ids", []) or []:
+            leg = legs.get(str(leg_id), {})
+            rows.append({
+                "id": leg_id,
+                "flight_no": leg.get("航班号") or leg_id,
+                "date": leg.get("日期") or "",
+                "origin": leg.get("出发") or leg.get("归一化出发") or "",
+                "destination": leg.get("到达") or leg.get("归一化到达") or "",
+                "dep": leg.get("起飞") or leg.get("起飞时间") or "",
+                "arr": leg.get("抵达") or leg.get("到达时间") or "",
+                "transfer": leg.get("转机时间") or "",
+                "airline": leg.get("航空公司") or leg.get("航司") or "",
+                "capacities": leg.get("总机位") or {},
+                "source_row": leg.get("来源行") or "",
+                "origin_terminal": leg.get("出发航站楼") or "",
+                "destination_terminal": leg.get("到达航站楼") or "",
+            })
+        return rows, attrs
+
+    for pair in payload.get("flight_pair", []) or []:
+        attrs = pair.get("attrs") or {}
+        port = attrs.get("口岸") or pair.get("口岸") or "未标注口岸"
+        plan_index = attrs.get("方案序号", pair.get("方案序号", ""))
+        outbound_id = attrs.get("outbound") or pair.get("outbound") or ""
+        return_id = attrs.get("return") or pair.get("return") or ""
+        outbound, outbound_attrs = _leg_rows(outbound_id)
+        returning, return_attrs = _leg_rows(return_id)
+        plan = {
+            "pair_id": pair.get("id", ""),
+            "index": plan_index,
+            "port": port,
+            "airlines": attrs.get("航空公司") or "",
+            "reserved": attrs.get("已预订团位") or {},
+            "extra": attrs.get("计划追加机位") or {},
+            "remark": attrs.get("备注") or "",
+            "source_rows": attrs.get("来源行") or [],
+            "outbound_id": outbound_id,
+            "return_id": return_id,
+            "outbound": outbound,
+            "return": returning,
+            "outbound_summary": outbound_attrs,
+            "return_summary": return_attrs,
+            "issues": [
+                issue for issue in issues
+                if (issue.get("evidence") or {}).get("port") == port
+                and (issue.get("evidence") or {}).get("plan_index") == plan_index
+            ],
+        }
+        if port not in port_index:
+            port_index[port] = len(ports)
+            ports.append({"port": port, "plans": []})
+        ports[port_index[port]]["plans"].append(plan)
+
+    return {
+        "is_itinerary": True,
+        "ports": ports,
+        "counts": {
+            "legs": len(legs),
+            "itineraries": len(flights),
+            "pairs": len(payload.get("flight_pair", []) or []),
+            "ports": len(ports),
+        },
+    }
+
+
+def _load_itinerary_resources(sid):
+    """读取新格式统一资源:优先已审核 resources.json,否则用提取产物。"""
+    approved = _load_s3_json(f"sessions/{sid}/resources.json")
+    if _is_itinerary_resources(approved):
+        return approved
+    flights = _load_s3_json(f"sessions/{sid}/flights_llm.json")
+    if isinstance(flights, dict):
+        candidate = {
+            "version": 2,
+            "resources": {
+                "leg": flights.get("legs", []) or [],
+                "flight": flights.get("flights", []) or [],
+                "flight_pair": flights.get("flight_pairs", []) or [],
+            },
+        }
+        if _is_itinerary_resources(candidate):
+            return candidate
+    return {}
 
 
 def _get_execution_status(execution_arn):
@@ -727,6 +891,11 @@ def review_constraints(sid):
         flash("规则数据尚未就绪，请稍后刷新", "error")
         return redirect(url_for("session_status", sid=sid))
 
+    preflight = _preflight_state(sid)
+    itinerary_view = _itinerary_resource_view(
+        _load_itinerary_resources(sid), preflight
+    )
+
     # 循环重审时优先展示已审核结果；首轮优先使用独立 Validator 的结果。
     approved = _load_s3_json(f"sessions/{sid}/constraints.json")
     validated = _load_s3_json(f"sessions/{sid}/constraints_validated.json")
@@ -776,6 +945,25 @@ def review_constraints(sid):
     merged = list(constraints) + frozen_entries_for_merge(frozen_rules)
 
     if request.method == "POST":
+        gate = _preflight_gate(sid)
+        if gate:
+            message = _preflight_gate_message(gate)
+            flash(message, "error")
+            return render_template(
+                "review_constraints.html",
+                sid=sid,
+                constraints=merged,
+                constraints_json=json.dumps(
+                    llm_constraints, ensure_ascii=False, indent=2
+                ),
+                validation=llm_constraints.get("validation", {}),
+                conflicts=conflicts,
+                frozen_error=frozen_error,
+                preflight=gate,
+                gate_message=message,
+                itinerary_view=itinerary_view,
+                active_page="task",
+            )
         # 从表格提交的数据重建约束 JSON（支持删除 + 启用/禁用 + 软约束权重）
         count = int(request.form.get("constraint_count", 0))
         # 冲突裁决:「采用档案版本」删提取层行,「采用规则表版本」删冻结层行;只影响本任务。
@@ -870,6 +1058,8 @@ def review_constraints(sid):
                            validation=llm_constraints.get("validation", {}),
                            conflicts=conflicts,
                            frozen_error=frozen_error,
+                           preflight=preflight,
+                           itinerary_view=itinerary_view,
                            active_page="task")
 
 
@@ -913,6 +1103,8 @@ def review_resources(sid):
         if legs:
             llm_resources["resources"]["leg"] = legs
 
+    itinerary_view = _itinerary_resource_view(llm_resources, preflight)
+
     if request.method == "POST":
         resources_json = request.form.get("resources_json", "")
         try:
@@ -923,6 +1115,7 @@ def review_resources(sid):
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
                                    preflight=preflight,
+                                   itinerary_view=itinerary_view,
                                    active_page="task")
 
         try:
@@ -933,18 +1126,21 @@ def review_resources(sid):
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
                                    preflight=preflight,
+                                   itinerary_view=itinerary_view,
                                    active_page="task")
 
-        if preflight and not preflight["can_solve"]:
-            flash(
-                "预检阻断项未解除，不能保存并进入求解："
-                + "、".join(sorted({i["code"] for i in preflight["unresolved_blockers"]})),
-                "error",
-            )
+        gate = _preflight_gate(sid)
+        if gate:
+            message = _preflight_gate_message(gate)
+            flash(message, "error")
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
-                                   preflight=preflight,
+                                   preflight=gate,
+                                   gate_message=message,
+                                   itinerary_view=_itinerary_resource_view(
+                                       parsed, gate
+                                   ),
                                    active_page="task")
 
         # 审核资源可能很大，不能放进 Step Functions task token 的回调负载。
@@ -993,6 +1189,7 @@ def review_resources(sid):
                            llm_resources=llm_resources,
                            resources_json=resources_json,
                            preflight=preflight,
+                           itinerary_view=itinerary_view,
                            active_page="task")
 
 
@@ -1041,6 +1238,10 @@ def _load_solution_rows(sid, limit=200):
             "cost": cost,
             "cost_complete": cost_complete,
             "cost_reason": rec.get("成本说明", ""),
+            "plan_index": rec.get("方案序号", ""),
+            "outbound_legs": rec.get("去程航段列表", ""),
+            "return_legs": rec.get("回程航段列表", ""),
+            "airlines": rec.get("航司列表", ""),
         })
     return rows, total
 
@@ -1059,9 +1260,16 @@ def result(sid):
         assignments, total_persons = _load_solution_rows(sid)
     # 未适配规则人工跟进清单(审核阶段落盘;无清单时为空,卡片不展示)
     followups = (_load_s3_json(f"sessions/{sid}/manual_followups.json") or {}).get("rules", [])
+    preflight = _preflight_state(sid)
+    itinerary_view = _itinerary_resource_view(
+        _load_itinerary_resources(sid), preflight
+    )
     return render_template("result.html", sid=sid, result=solve_result,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
+                           preflight=preflight,
+                           itinerary_view=itinerary_view,
+                           is_new_format=bool(preflight) or itinerary_view["is_itinerary"],
                            active_page="task")
 
 
@@ -1440,6 +1648,13 @@ def api_review_constraints(sid):
         "constraints": payload.get("constraints", []),
         "validation": data.get("validation", {}),
     }
+    gate = _preflight_gate(sid)
+    if gate:
+        return jsonify({
+            "error": _preflight_gate_message(gate),
+            "code": "preflight_blocked",
+            "preflight": gate,
+        }), 409
     task_token = review["task_token"]
     if task_token.startswith("fake-"):
         _put_s3_json(f"sessions/{sid}/constraints.json", parsed)
@@ -1463,6 +1678,7 @@ def api_review_resources(sid):
     if request.method == "GET":
         payload = dict(data)
         payload["preflight"] = _preflight_state(sid)
+        payload["itinerary"] = _itinerary_resource_view(data, payload["preflight"])
         return jsonify(payload)
 
     parsed = request.get_json(silent=True)
@@ -1473,10 +1689,11 @@ def api_review_resources(sid):
     except ResourceValidationError as exc:
         return jsonify({"error": f"资源校验失败：{exc}"}), 400
 
-    blocked = _preflight_block(sid)
+    blocked = _preflight_gate(sid)
     if blocked:
         return jsonify({
-            "error": "预检阻断项未解除，不能保存并进入求解",
+            "error": _preflight_gate_message(blocked),
+            "code": "preflight_blocked",
             "preflight": blocked,
         }), 409
 
@@ -1530,12 +1747,16 @@ def api_preflight_confirm(sid):
     store = _load_s3_json(f"sessions/{sid}/preflight_confirmations.json")
     if not store:
         store = new_confirmation_store(report.get("file_version", ""))
+    actor = (g.current_user or {}).get("email", "unknown")
+    store, _ = _ensure_current_confirmation_store(
+        sid, report, store, actor=actor
+    )
     try:
         store = confirm_issue(
             store,
             report,
             issue_id,
-            confirmed_by=(g.current_user or {}).get("email", "unknown"),
+            confirmed_by=actor,
             value=value,
             note=str(payload.get("note") or ""),
         )
@@ -1546,6 +1767,8 @@ def api_preflight_confirm(sid):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     _put_s3_json(f"sessions/{sid}/preflight_confirmations.json", store)
+    if store.get("audit"):
+        _append_preflight_audit(sid, store["audit"][-1])
     state = evaluate_preflight(report, store)
     state["report"] = report
     return jsonify(state)
@@ -1556,9 +1779,16 @@ def api_result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
     if not solve_result:
         return jsonify({"error": "航班分配尚未完成"}), 404
+    preflight = _preflight_state(sid)
+    itinerary_view = _itinerary_resource_view(
+        _load_itinerary_resources(sid), preflight
+    )
     return jsonify({
         "result": solve_result,
         "can_decide": _load_s3_json(f"sessions/{sid}/review_decision.json") is not None,
+        "preflight": preflight,
+        "itinerary": itinerary_view,
+        "is_new_format": bool(preflight) or itinerary_view["is_itinerary"],
     })
 
 

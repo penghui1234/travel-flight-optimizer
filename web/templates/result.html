@@ -22,6 +22,12 @@ tbody tr:hover { background: #f8fafc; }
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
 
+{% if is_new_format %}
+{% set preflight_readonly = true %}
+{% include "_preflight_panel.html" %}
+{% include "_itinerary_view.html" %}
+{% endif %}
+
 {% if not infeasible %}
 <div class="card">
   <h2>航班分配已完成</h2>
@@ -56,16 +62,27 @@ tbody tr:hover { background: #f8fafc; }
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>人员ID</th><th>口岸</th><th>舱位</th><th>去程航班</th><th>回程航班</th><th>费用(元)</th></tr>
+        <tr>
+          <th>人员ID</th><th>口岸</th>
+          {% if is_new_format %}<th>方案序号</th>{% endif %}
+          <th>舱位</th><th>去程航班</th>
+          {% if is_new_format %}<th>去程航段</th>{% endif %}
+          <th>回程航班</th>
+          {% if is_new_format %}<th>回程航段</th><th>航司列表</th>{% endif %}
+          <th>费用(元)</th>
+        </tr>
       </thead>
       <tbody>
         {% for a in assignments %}
         <tr>
           <td><code style="font-size:0.76rem">{{ a.person_id }}</code></td>
           <td>{{ a.port }}</td>
+          {% if is_new_format %}<td>{{ a.plan_index }}</td>{% endif %}
           <td>{{ a.cabin }}</td>
           <td>{{ a.outbound }}</td>
+          {% if is_new_format %}<td style="font-size:0.78rem">{{ a.outbound_legs }}</td>{% endif %}
           <td>{{ a.return }}</td>
+          {% if is_new_format %}<td style="font-size:0.78rem">{{ a.return_legs }}</td><td>{{ a.airlines }}</td>{% endif %}
           <td>{% if a.cost is none %}未知{% else %}{{ '{:,}'.format(a.cost) }}{% endif %}</td>
         </tr>
         {% endfor %}

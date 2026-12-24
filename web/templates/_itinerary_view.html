@@ -1,0 +1,63 @@
+{% if itinerary_view and itinerary_view.is_itinerary %}
+<div class="card" style="margin-bottom:18px" id="itinerary-plans">
+  <h3 style="margin-top:0">方案与航段
+    <span style="font-size:0.8rem;color:#64748b">
+      {{ itinerary_view.counts.ports }} 个口岸 ·
+      {{ itinerary_view.counts.pairs }} 个往返方案 ·
+      {{ itinerary_view.counts.itineraries }} 个行程 ·
+      {{ itinerary_view.counts.legs }} 个物理航段
+    </span>
+  </h3>
+  {% for port in itinerary_view.ports %}
+    {% for plan in port.plans %}
+    <div style="border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin-bottom:12px">
+      <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px">
+        <b>{{ plan.port }} · 方案 {{ plan.index }}</b>
+        <span style="font-size:0.78rem;color:#64748b">{{ plan.airlines }}</span>
+        {% if plan.source_rows %}<span style="font-size:0.74rem;color:#94a3b8">源行 {{ plan.source_rows|join('、') }}</span>{% endif %}
+      </div>
+      <div class="table-wrap" style="margin:0">
+        <table style="min-width:0">
+          <thead><tr><th>方向</th><th>航班号</th><th>日期</th><th>出发 → 到达</th><th>起飞 / 抵达</th><th>转机时间</th><th>航司</th><th>F/C/Y 机位</th><th>来源行</th></tr></thead>
+          <tbody>
+          {% for leg in plan.outbound %}
+            <tr>
+              <td>去程</td><td><strong>{{ leg.flight_no }}</strong></td><td>{{ leg.date }}</td>
+              <td>{{ leg.origin }}{% if leg.origin_terminal %}({{ leg.origin_terminal }}){% endif %} →
+                  {{ leg.destination }}{% if leg.destination_terminal %}({{ leg.destination_terminal }}){% endif %}</td>
+              <td>{{ leg.dep }} / {{ leg.arr }}</td><td>{{ leg.transfer }}</td><td>{{ leg.airline }}</td>
+              <td>{{ leg.capacities.get('F', '-') }}/{{ leg.capacities.get('C', '-') }}/{{ leg.capacities.get('Y', '-') }}</td>
+              <td>{{ leg.source_row }}</td>
+            </tr>
+          {% endfor %}
+          {% for leg in plan.return %}
+            <tr>
+              <td>回程</td><td><strong>{{ leg.flight_no }}</strong></td><td>{{ leg.date }}</td>
+              <td>{{ leg.origin }}{% if leg.origin_terminal %}({{ leg.origin_terminal }}){% endif %} →
+                  {{ leg.destination }}{% if leg.destination_terminal %}({{ leg.destination_terminal }}){% endif %}</td>
+              <td>{{ leg.dep }} / {{ leg.arr }}</td><td>{{ leg.transfer }}</td><td>{{ leg.airline }}</td>
+              <td>{{ leg.capacities.get('F', '-') }}/{{ leg.capacities.get('C', '-') }}/{{ leg.capacities.get('Y', '-') }}</td>
+              <td>{{ leg.source_row }}</td>
+            </tr>
+          {% endfor %}
+          {% if not plan.outbound and not plan.return %}
+            <tr><td colspan="9" style="color:#94a3b8">行程 {{ plan.outbound_id }} / {{ plan.return_id }} 未找到航段明细</td></tr>
+          {% endif %}
+          </tbody>
+        </table>
+      </div>
+      <div style="font-size:0.78rem;color:#64748b;margin-top:8px">
+        已预订团位 {{ plan.reserved }} · 计划追加机位 {{ plan.extra }}{% if plan.remark %} · 备注 {{ plan.remark }}{% endif %}
+      </div>
+      {% if plan.issues %}
+      <ul style="margin:8px 0 0 18px;font-size:0.8rem;color:#92400e">
+        {% for issue in plan.issues %}
+        <li>{{ issue.message }}（{{ issue.confirmation_status == 'confirmed' and '已确认' or '待确认' }}）</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endfor %}
+  {% endfor %}
+</div>
+{% endif %}

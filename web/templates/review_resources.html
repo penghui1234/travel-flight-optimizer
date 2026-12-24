@@ -45,36 +45,8 @@ tbody tr:hover { background: #f8fafc; }
     以下是从上传文件中整理出的人员、航班等数据。请核对数量与内容，可直接编辑、删除或新增。核对无误后点击底部"确认"。
   </p>
 
-  {% if preflight %}
-  <div class="card" style="border:1px solid {% if preflight.can_solve %}#86efac{% else %}#fca5a5{% endif %};margin-bottom:18px">
-    <h3 style="margin-top:0">数据预检
-      <span style="font-size:0.8rem;color:#64748b">
-        文件版本 {{ preflight.file_version }}{% if preflight.stale %}（旧确认已失效）{% endif %}
-      </span>
-    </h3>
-    <p style="font-size:0.85rem">
-      阻断 {{ preflight.unresolved_blockers|length }} 项；
-      {% if preflight.can_solve %}可以进入求解{% else %}未解除前不能保存或求解{% endif %}
-    </p>
-    {% if preflight.unresolved_blockers %}
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>代码</th><th>影响</th><th>问题</th><th>需要处理</th></tr></thead>
-        <tbody>
-        {% for issue in preflight.unresolved_blockers %}
-          <tr>
-            <td>{{ issue.code }}</td>
-            <td>{{ issue.affected }}</td>
-            <td>{{ issue.message }}</td>
-            <td>{{ issue.resolution }}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-  </div>
-  {% endif %}
+  {% include "_preflight_panel.html" %}
+  {% include "_itinerary_view.html" %}
 
   {% if llm_resources and llm_resources.resources %}
   {% set r = llm_resources.resources %}
@@ -284,7 +256,7 @@ tbody tr:hover { background: #f8fafc; }
   {% endif %}
 
   <!-- 新增资源弹层（JS 按类型动态生成字段） -->
-  <div id="addModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:50;align-items:center;justify-content:center">
+  <div id="addModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:50;align-items:center;justify-content:center" onclick="if(event.target===this)closeAddForm()">
     <div style="background:#fff;border-radius:10px;padding:24px;width:min(560px,92vw);max-height:88vh;overflow:auto">
       <h3 id="addModalTitle" style="font-size:1rem;margin-bottom:16px">新增</h3>
       <div id="addModalFields"></div>
@@ -454,7 +426,7 @@ function confirmAdd() {
     }
   });
   // 校验 id（航班对/航司/航班/人员需要 id；联程可自动生成）
-  if (!rec.id && type !== 'connection') { alert('请填写 ID'); return; }
+  if (!rec.id && type !== 'connection') { toast('请填写 ID'); return; }
   if (type === 'connection' && !rec.id) rec.id = 'CONN-NEW-' + (_added.connection.length + 1);
   // 航司：is_lcc 兼容字段
   if (type === 'airline') rec.attrs.is_lcc = !!rec.attrs['是否廉航'];
@@ -470,7 +442,7 @@ function applyEditsBeforeSubmit() {
   try {
     data = JSON.parse(document.getElementById('origResources').textContent);
   } catch (e) {
-    alert('原始资源数据解析失败：' + e);
+    toast('原始资源数据解析失败：' + e);
     return false;
   }
   data.resources = data.resources || {};
