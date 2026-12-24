@@ -1013,10 +1013,25 @@ def _load_solution_rows(sid, limit=200):
         total += 1
         if len(rows) >= limit:
             continue
-        cost = sum(
-            int(rec.get(k) or 0)
-            for k in ("去程票价", "去程税费", "回程票价", "回程税费")
-        )
+        raw_total = rec.get("总费用")
+        cost_complete = rec.get("成本完整", "true") != "false"
+        if not cost_complete:
+            cost = None
+        elif raw_total not in (None, ""):
+            try:
+                cost = float(raw_total)
+                if cost.is_integer():
+                    cost = int(cost)
+            except (TypeError, ValueError):
+                cost = None
+        else:
+            try:
+                cost = sum(
+                    int(float(rec.get(k) or 0))
+                    for k in ("去程票价", "去程税费", "回程票价", "回程税费")
+                )
+            except (TypeError, ValueError):
+                cost = None
         rows.append({
             "person_id": rec.get("人员ID", ""),
             "port": rec.get("口岸", ""),
@@ -1024,6 +1039,8 @@ def _load_solution_rows(sid, limit=200):
             "outbound": rec.get("去程航班", ""),
             "return": rec.get("回程航班", ""),
             "cost": cost,
+            "cost_complete": cost_complete,
+            "cost_reason": rec.get("成本说明", ""),
         })
     return rows, total
 

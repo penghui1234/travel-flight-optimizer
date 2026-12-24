@@ -16,6 +16,13 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 from .constraints import ConstraintIR, ConstraintKind, ConstraintType
+from .effective import (
+    CAPACITY_TOTAL_ONLY,
+    EffectiveConfig,
+    EffectiveConfigError,
+    EffectiveLegView,
+    build_effective_leg_view,
+)
 from .specs import SPEC_REGISTRY
 from .resources import (
     CABIN_NAMES,
@@ -39,12 +46,14 @@ class CompilerContext:
     flight_pairs: list[Resource]
     flights: list[Resource]
     connections: list[Resource]
+    resources: ResourceSet | None = None
 
     # x[unit_idx][pair_idx] = BoolVar: unit assigned to flight pair
     x: list[list[Any]] = field(default_factory=list)
 
     # cabin_x[(person_id, pair_idx, cabin)] = BoolVar: actual cabin assignment
     cabin_x: dict[tuple[str, int, str], Any] = field(default_factory=dict)
+    disabled_cabins: set[tuple[str, int, str]] = field(default_factory=set)
     person_by_id: dict[str, Resource] = field(default_factory=dict)
     person_unit_idx: dict[str, int] = field(default_factory=dict)
 
@@ -58,7 +67,16 @@ class CompilerContext:
     flight_by_id: dict[str, Resource] = field(default_factory=dict)
     pair_port: dict[int, str] = field(default_factory=dict)  # pair_idx -> 口岸
 
-    # Capacity tracking vars: seats_used[flight_id][cabin] = IntVar
+    # 有效物理航段视图:容量/占用/证据的共同事实源。
+    effective_config: EffectiveConfig = field(default_factory=EffectiveConfig)
+    leg_view: EffectiveLegView | None = None
+    physical_legs: list[Any] = field(default_factory=list)
+    physical_by_id: dict[str, Any] = field(default_factory=dict)
+    pair_physical_legs: dict[int, list[str]] = field(default_factory=dict)
+    flight_physical_legs: dict[str, list[str]] = field(default_factory=dict)
+
+    # Capacity tracking vars: seats_used[physical_leg_id][cabin] = IntVar
+    # 保留 seats_used 名称供既有调用方读取,语义为物理航段全局占用。
     seats_used: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     # All active persons (for cabin resolution in extract)
@@ -90,14 +108,27 @@ def _block_candidate(
 def compile_model(
     constraints: list[ConstraintIR],
     resources: ResourceSet,
+    effective_config: EffectiveConfig | None = None,
 ) -> CompilerContext:
     """Main entry: build the CP-SAT model from IR."""
     model = cp_model.CpModel()
+    config = effective_config or EffectiveConfig()
+    if config.capacity_basis != CAPACITY_TOTAL_ONLY:
+        raise EffectiveConfigError(
+            f"容量公式未启用或未确认:{config.capacity_basis};"
+            "阶段二只支持 total_only,禁止猜测已预订/追加口径"
+        )
 
     active = filter_active_persons(resources.persons)
     units = build_units(active)
     pairs = resources.flight_pairs
     flights = resources.flights
+    leg_view = build_effective_leg_view(resources, config)
+    if leg_view.unknown_capacity:
+        detail = ", ".join(
+            f"{leg_id}/{cabin}" for leg_id, cabin in leg_view.unknown_capacity[:8]
+        )
+        raise EffectiveConfigError(f"物理航段存在未知容量,禁止求解:{detail}")
 
     ctx = CompilerContext(
         model=model,
@@ -105,6 +136,12 @@ def compile_model(
         flight_pairs=pairs,
         flights=flights,
         connections=resources.connections,
+        resources=resources,
+        effective_config=config,
+        leg_view=leg_view,
+        physical_legs=leg_view.physical_legs,
+        physical_by_id=leg_view.by_id,
+        flight_physical_legs=leg_view.flight_legs,
     )
     ctx._all_active_persons = active
     ctx.person_by_id = {person.id: person for person in active}
@@ -112,6 +149,7 @@ def compile_model(
     # Build lookups
     for i, p in enumerate(pairs):
         ctx.pair_idx[p.id] = i
+        ctx.pair_physical_legs[i] = list(leg_view.pair_legs.get(p.id, []))
     for i, u in enumerate(units):
         ctx.unit_idx[u.id] = i
         for person_id in u.person_ids:
@@ -179,22 +217,27 @@ def _build_cabin_assignment_vars(
 
 
 def _build_seat_usage_vars(ctx: CompilerContext):
-    """Build seats_used[flight_id][cabin] from actual person cabin choices."""
+    """每个物理航段/舱位一个全局占用变量,跨 Pair 汇总实际人数。
+
+    旧实现对每个 Pair 分别添加 ``seats_used == 该 Pair 人数`` 等式,多个 Pair
+    引用同一物理航班时会互相冲突或漏算。现在只保留一条聚合等式;同一旅客
+    在一个 Pair 中重复经过同一物理 Leg 也只贡献一次。
+    """
     model = ctx.model
+    upper_bound = max(1, len(ctx.person_by_id))
 
-    for f in ctx.flights:
-        fid = f.id
-        ctx.seats_used[fid] = {}
+    for physical in ctx.physical_legs:
+        ctx.seats_used[physical.id] = {}
         for cabin in CABIN_NAMES:
-            cap = f.attrs.get("总机位", {}).get(cabin, 0)
-            var = model.new_int_var(0, max(cap * 2, 200), f"seats_{fid}_{cabin}")
-            ctx.seats_used[fid][cabin] = var
+            var = model.new_int_var(
+                0, upper_bound, f"seats_{physical.id}_{cabin}"
+            )
+            ctx.seats_used[physical.id][cabin] = var
 
+    terms_by_physical: dict[tuple[str, str], list[Any]] = {}
     for pi, pair in enumerate(ctx.flight_pairs):
-        outbound_id = pair.attrs.get("outbound", "")
-        return_id = pair.attrs.get("return", "")
-        for fid in [outbound_id, return_id]:
-            if fid not in ctx.seats_used:
+        for physical_id in ctx.pair_physical_legs.get(pi, []):
+            if physical_id not in ctx.seats_used:
                 continue
             for cabin in CABIN_NAMES:
                 terms = [
@@ -203,8 +246,12 @@ def _build_seat_usage_vars(ctx: CompilerContext):
                     if (person_id, pi, cabin) in ctx.cabin_x
                 ]
                 if terms:
-                    total = sum(terms)
-                    ctx.model.add(ctx.seats_used[fid][cabin] == total)
+                    terms_by_physical.setdefault((physical_id, cabin), []).extend(terms)
+
+    for physical in ctx.physical_legs:
+        for cabin in CABIN_NAMES:
+            terms = terms_by_physical.get((physical.id, cabin), [])
+            ctx.model.add(ctx.seats_used[physical.id][cabin] == sum(terms))
 
 
 # === Constraint Handlers ===
@@ -264,7 +311,10 @@ def _handle_same_group_same_field(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_cabin_eligibility(ctx: CompilerContext, c: ConstraintIR):
-    """Block a pair only when a person's allowed cabins are all unavailable."""
+    """Block a pair only when a person's allowed cabins are all unavailable.
+
+    新格式按行程内全部物理航段判断舱位可用,任一 Leg 没有该舱位即不可选。
+    """
     mapping = c.params.get("mapping")
     for ui, unit in enumerate(ctx.units):
         for person_id in unit.person_ids:
@@ -278,13 +328,22 @@ def _handle_cabin_eligibility(ctx: CompilerContext, c: ConstraintIR):
                     continue
                 unavailable = []
                 for cabin in allowed:
-                    if (
-                        outbound.attrs.get("总机位", {}).get(cabin, 0) <= 0
-                        or returning.attrs.get("总机位", {}).get(cabin, 0) <= 0
+                    physical_ids = (
+                        ctx.flight_physical_legs.get(outbound.id, [])
+                        + ctx.flight_physical_legs.get(returning.id, [])
+                    )
+                    if not physical_ids:
+                        unavailable.append(cabin)
+                        continue
+                    if any(
+                        ctx.physical_by_id[physical_id].capacities.get(cabin) is None
+                        or (ctx.physical_by_id[physical_id].capacities.get(cabin) or 0) <= 0
+                        for physical_id in physical_ids
                     ):
                         var = ctx.cabin_x.get((person_id, pi, cabin))
                         if var is not None:
                             ctx.model.add(var == 0)
+                        ctx.disabled_cabins.add((person_id, pi, cabin))
                         unavailable.append(cabin)
                 if len(unavailable) == len(allowed):
                     _block_candidate(
@@ -307,36 +366,59 @@ def _handle_cabin_min(ctx: CompilerContext, c: ConstraintIR):
                     var = ctx.cabin_x.get((person_id, pi, cabin))
                     if var is not None:
                         ctx.model.add(var == 0)
+                    ctx.disabled_cabins.add((person_id, pi, cabin))
 
 
 def _handle_capacity(ctx: CompilerContext, c: ConstraintIR):
-    """Basic capacity: seats_used <= 总机位 for each flight/cabin."""
-    for f in ctx.flights:
-        fid = f.id
+    """Basic capacity: physical seats_used <= total_only 物理总机位。
+
+    新格式的合法 0 容量也约束为 0;未知 None 在编译前已阻断。
+    旧格式兼容投影保留原 cap > 0 才约束的行为。
+    """
+    for physical in ctx.physical_legs:
         for cabin in CABIN_NAMES:
-            cap = f.attrs.get("总机位", {}).get(cabin, 0)
-            if cap > 0:
-                ctx.model.add(ctx.seats_used[fid][cabin] <= cap)
+            cap = physical.capacities.get(cabin)
+            if cap is None:
+                continue
+            if physical.legacy_projected and cap <= 0:
+                continue
+            ctx.model.add(ctx.seats_used[physical.id][cabin] <= cap)
+            if cap <= 0:
+                for pi, physical_ids in ctx.pair_physical_legs.items():
+                    if physical.id in physical_ids:
+                        for person_id in ctx.person_by_id:
+                            ctx.disabled_cabins.add((person_id, pi, cabin))
 
 
 def _handle_capacity_ratio(ctx: CompilerContext, c: ConstraintIR):
-    """seats_used <= floor(max_ratio * 总机位) per flight per cabin."""
+    """seats_used <= floor(max_ratio * 物理总容量),每个物理航段只取整一次。"""
     max_ratio = c.params.get("max_ratio", 0.8)
-    for f in ctx.flights:
-        fid = f.id
+    for physical in ctx.physical_legs:
         for cabin in CABIN_NAMES:
-            cap = f.attrs.get("总机位", {}).get(cabin, 0)
-            if cap > 0:
-                limit = int(math.floor(cap * max_ratio))
-                ctx.model.add(ctx.seats_used[fid][cabin] <= limit)
+            cap = physical.capacities.get(cabin)
+            if cap is None:
+                continue
+            if physical.legacy_projected and cap <= 0:
+                continue
+            limit = int(math.floor(cap * max_ratio))
+            ctx.model.add(ctx.seats_used[physical.id][cabin] <= limit)
+            if limit <= 0:
+                for pi, physical_ids in ctx.pair_physical_legs.items():
+                    if physical.id in physical_ids:
+                        for person_id in ctx.person_by_id:
+                            ctx.disabled_cabins.add((person_id, pi, cabin))
 
 
 def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
-    """Pool flights by (口岸, 批次), allow total demand <= pool_total + tolerance."""
-    tolerance = c.params.get("tolerance", 10)
-    pool_by = c.params.get("pool_by", ["口岸", "批次"])
+    """池容量 = 池内物理航段席位配额。
 
-    # Group flights into pools
+    - 池内同一物理航段只计一次容量;
+    - used 为 Leg 占用次数(顺序多 Leg 会多次占用,跨 Pair 共享只计物理一次);
+    - tolerance 加在配额上;
+    - 跨口岸共享的物理容量在每个池各计一次配额,实际超售由全局硬容量防止。
+    """
+    tolerance = c.params.get("tolerance", 10)
+
     pools: dict[tuple, list[str]] = {}
     for f in ctx.flights:
         if f.attrs.get("方向") != "去程":
@@ -346,20 +428,45 @@ def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
             port = port.split("(")[0]
         batch = f.attrs.get("批次", 0)
         key = (port, batch)
-        pools.setdefault(key, []).append(f.id)
+        for physical_id in ctx.flight_physical_legs.get(f.id, []):
+            if physical_id not in pools.setdefault(key, []):
+                pools[key].append(physical_id)
 
-    for key, fids in pools.items():
+    for key, physical_ids in pools.items():
         for cabin in CABIN_NAMES:
-            total_cap = sum(
-                ctx.flight_by_id[fid].attrs.get("总机位", {}).get(cabin, 0)
-                for fid in fids
-                if fid in ctx.flight_by_id
-            )
-            if total_cap == 0:
+            total_cap = 0
+            for physical_id in physical_ids:
+                cap = ctx.physical_by_id[physical_id].capacities.get(cabin)
+                if cap is None:
+                    continue
+                total_cap += cap
+            if total_cap == 0 and ctx.leg_view and ctx.leg_view.legacy:
                 continue
-            # Sum of seats_used across pool <= total_cap + tolerance
-            pool_sum = sum(ctx.seats_used[fid][cabin] for fid in fids if fid in ctx.seats_used)
+            pool_sum = sum(
+                ctx.seats_used[physical_id][cabin]
+                for physical_id in physical_ids
+                if physical_id in ctx.seats_used
+            )
             ctx.model.add(pool_sum <= total_cap + tolerance)
+
+
+def _itinerary_is_lcc(ctx: CompilerContext, flight_id: str) -> bool | None:
+    """任一物理 Leg 为廉航则整个行程含廉航;未知不得默认 False。"""
+    flight = ctx.flight_by_id.get(flight_id)
+    values = []
+    for physical_id in ctx.flight_physical_legs.get(flight_id, []):
+        physical = ctx.physical_by_id.get(physical_id)
+        if physical is None:
+            continue
+        value = physical.attrs.get("是否廉航")
+        if value is None and flight is not None:
+            value = flight.attrs.get("是否含廉航")
+        values.append(value)
+    if any(value is True for value in values):
+        return True
+    if any(value is None for value in values):
+        return None
+    return False
 
 
 def _handle_forbidden_for_subset(ctx: CompilerContext, c: ConstraintIR):
@@ -376,7 +483,13 @@ def _handle_forbidden_for_subset(ctx: CompilerContext, c: ConstraintIR):
         if not outbound:
             continue
         port = ctx.pair_port.get(pi, "")
-        if outbound.attrs.get("是否廉航"):
+        outbound_lcc = _itinerary_is_lcc(ctx, outbound.id)
+        return_lcc = _itinerary_is_lcc(ctx, str(pair.attrs.get("return", "")))
+        if outbound_lcc is None or return_lcc is None:
+            raise EffectiveConfigError(
+                f"航班对 {pair.id} 的廉航属性未知,禁止按非廉航求解"
+            )
+        if outbound_lcc or return_lcc:
             lcc_pairs.add(pi)
         else:
             non_lcc_by_port[port] = True
@@ -576,14 +689,23 @@ def _handle_avoid_backtracking(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_y_only_port_fallback(ctx: CompilerContext, c: ConstraintIR):
-    """If a city has a Y-only port, keep all its units at that port."""
+    """If a city has a Y-only port, keep all its units at that port.
+
+    口岸舱位按物理航段去重统计,跨口岸共享 Leg 在每个口岸各计一次。
+    """
     group_by = c.params.get("group_by", "属地城市")
     port_caps: dict[str, dict[str, float]] = {}
+    seen_by_port: dict[str, set[str]] = {}
     for flight in ctx.flights:
         port = _normalise_port(flight.attrs.get("口岸", ""))
         caps = port_caps.setdefault(port, {"F": 0, "C": 0, "Y": 0})
-        for cabin in CABIN_NAMES:
-            caps[cabin] += flight.attrs.get("总机位", {}).get(cabin, 0)
+        seen = seen_by_port.setdefault(port, set())
+        for physical_id in ctx.flight_physical_legs.get(flight.id, []):
+            if physical_id in seen:
+                continue
+            seen.add(physical_id)
+            for cabin in CABIN_NAMES:
+                caps[cabin] += ctx.physical_by_id[physical_id].capacities.get(cabin) or 0
     y_only_ports = {
         port for port, caps in port_caps.items()
         if caps["Y"] > 0 and caps["F"] == 0 and caps["C"] == 0

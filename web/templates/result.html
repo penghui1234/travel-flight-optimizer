@@ -36,8 +36,19 @@ tbody tr:hover { background: #f8fafc; }
       <div class="lbl">出行便利度（越低越好）</div>
     </div>
     <div class="stat">
-      <div class="num">¥{{ '{:,}'.format(result.cost_score | int) }}</div>
+      {% if result.cost_complete is defined and not result.cost_complete %}
+      <div class="num">成本未知</div>
+      <div class="lbl">未执行成本优化{% if result.cost_reason %}：{{ result.cost_reason }}{% endif %}</div>
+      {% else %}
+      <div class="num">
+        {% if result.cost_score is not none and result.cost_score != (result.cost_score | int) %}
+        ¥{{ '{:,.2f}'.format(result.cost_score) }}
+        {% else %}
+        ¥{{ '{:,}'.format(result.cost_score | int) }}
+        {% endif %}
+      </div>
       <div class="lbl">总费用</div>
+      {% endif %}
     </div>
   </div>
 
@@ -55,7 +66,7 @@ tbody tr:hover { background: #f8fafc; }
           <td>{{ a.cabin }}</td>
           <td>{{ a.outbound }}</td>
           <td>{{ a.return }}</td>
-          <td>{{ '{:,}'.format(a.cost) }}</td>
+          <td>{% if a.cost is none %}未知{% else %}{{ '{:,}'.format(a.cost) }}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

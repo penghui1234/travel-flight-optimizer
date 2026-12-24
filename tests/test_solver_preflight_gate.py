@@ -120,3 +120,53 @@ def test_solver_gate_ignores_legacy_session_without_report(tmp_path, monkeypatch
         solver_handler.s3, "download_file", fake_download, raising=False
     )
     solver_handler._assert_preflight_allows_solve("legacy", tmp_path)
+
+
+def _price_report():
+    report = _report(blocking=False)
+    report["issues"].append({
+        "severity": "warning",
+        "code": "price_incomplete",
+        "issue_id": "price:1",
+        "confirmable": True,
+        "requires_data": False,
+    })
+    return report
+
+
+def test_solver_gate_blocks_unconfirmed_price_mode(tmp_path, monkeypatch):
+    _patch_download(
+        monkeypatch,
+        {"preflight_report.json": _price_report()},
+        missing_suffixes=("preflight_confirmations.json",),
+    )
+    with pytest.raises(ValueError, match="缺票价模式未确认"):
+        solver_handler._assert_preflight_allows_solve("s1", tmp_path)
+
+
+def test_solver_gate_accepts_confirmed_non_cost_mode(tmp_path, monkeypatch):
+    report = _price_report()
+    store = {
+        "version": 1,
+        "file_version": "v1",
+        "confirmations": {
+            "price:1": {
+                "issue_id": "price:1",
+                "code": "price_incomplete",
+                "file_version": "v1",
+                "confirmed_by": "tester",
+                "confirmed_at": "2026-12-25T00:00:00+00:00",
+                "value": "solve_without_cost_objective",
+                "note": "",
+            }
+        },
+    }
+    _patch_download(
+        monkeypatch,
+        {
+            "preflight_report.json": report,
+            "preflight_confirmations.json": store,
+        },
+    )
+    config = solver_handler._assert_preflight_allows_solve("s1", tmp_path)
+    assert config.cost_mode == "not_run_confirmed_without_cost"

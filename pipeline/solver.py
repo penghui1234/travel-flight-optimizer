@@ -128,6 +128,17 @@ def _find_candidate_conflicts(
     return [summary], details
 from .compiler import CompilerContext, compile_model
 from .constraints import ConstraintIR, load_constraints
+from .effective import (
+    COST_CONFIRMED_WITHOUT,
+    COST_OPTIMIZE,
+    COST_UNRESOLVED,
+    COST_WITHOUT_OBJECTIVE,
+    EffectiveConfig,
+    EffectiveConfigError,
+    cents_to_amount,
+    derive_effective_config,
+    pair_cabin_cost,
+)
 from .resources import CABIN_NAMES, ResourceSet, filter_active_persons, load_resources
 
 
@@ -145,8 +156,11 @@ class Assignment:
 class Solution:
     assignments: list[Assignment]
     convenience_score: int
-    cost_score: int
+    cost_score: int | float | None
     status: str  # "OPTIMAL", "FEASIBLE"
+    cost_complete: bool = True
+    cost_optimization: str = "optimized"
+    cost_reason: str = ""
 
 
 @dataclass
@@ -165,9 +179,11 @@ def solve(
     resources: ResourceSet,
     epsilon: int = 0,
     time_limit_sec: float = 90.0,
+    effective_config: EffectiveConfig | None = None,
 ) -> Solution | InfeasibilityReport:
     """Run the two-stage solver."""
-    ctx = compile_model(constraints, resources)
+    config = effective_config or EffectiveConfig()
+    ctx = compile_model(constraints, resources, config)
 
     # Stage 1: minimize convenience penalties
     model = ctx.model
@@ -199,12 +215,12 @@ def solve(
     if has_conv:
         model.add(total_conv <= conv_score + epsilon)
 
-    # Build cost objective
-    cost_obj = _build_cost_objective(ctx, solver)
-    has_cost = len(cost_obj) > 0 if cost_obj else False
+    # Build cost objective.缺价时禁止构造部分成本目标,也绝不返回 0 元最优。
+    cost_complete, cost_reason, cost_terms = _build_cost_model(ctx, config)
+    has_cost = cost_complete and len(cost_terms) > 0
     if has_cost:
-        total_cost = model.new_int_var(0, 100_000_000, "total_cost")
-        model.add(total_cost == sum(cost_obj))
+        total_cost = model.new_int_var(0, 1_000_000_000_000, "total_cost")
+        model.add(total_cost == sum(cost_terms))
         model.minimize(total_cost)
     else:
         total_cost = None
@@ -217,39 +233,86 @@ def solve(
 
     # Extract solution
     assignments = _extract_assignments(ctx, final_solver)
-    cost_val = int(final_solver.value(total_cost)) if has_cost and status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE) else 0
+    if not cost_complete:
+        cost_val = None
+    elif has_cost and status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        cost_val = cents_to_amount(int(final_solver.value(total_cost)))
+    else:
+        cost_val = 0
 
     return Solution(
         assignments=assignments,
         convenience_score=conv_score,
         cost_score=cost_val,
         status="OPTIMAL" if status2 == cp_model.OPTIMAL else "FEASIBLE",
+        cost_complete=cost_complete,
+        cost_optimization=(
+            "optimized"
+            if cost_complete
+            else (
+                "not_run_confirmed_without_cost"
+                if config.cost_mode == COST_CONFIRMED_WITHOUT
+                else COST_WITHOUT_OBJECTIVE
+            )
+        ),
+        cost_reason=cost_reason,
     )
 
 
-def _build_cost_objective(ctx: CompilerContext, prev_solver) -> list:
-    """Build cost terms from each person's actual cabin assignment."""
+def _build_cost_model(
+    ctx: CompilerContext,
+    config: EffectiveConfig,
+) -> tuple[bool, str, list]:
+    """按完整 Itinerary 实际 Leg/舱位构造整数分成本目标。
+
+    返回 (cost_complete, reason, terms)。只有所有启用 Pair/舱位成本都完整时
+    才构造目标;任一缺失即整体关闭成本优化,不产生部分成本偏好。
+    """
+    if config.cost_mode == COST_UNRESOLVED:
+        raise EffectiveConfigError(config.cost_reason or "缺价模式未确认,禁止求解")
+    if config.cost_mode in {COST_WITHOUT_OBJECTIVE, COST_CONFIRMED_WITHOUT}:
+        return False, config.cost_reason or "未执行成本优化", []
+    if config.cost_mode != COST_OPTIMIZE:
+        raise EffectiveConfigError(f"未知成本模式:{config.cost_mode}")
+    if ctx.resources is None or ctx.leg_view is None:
+        return False, "缺少资源/物理航段视图,未执行成本优化", []
+
+    enabled: dict[int, set[str]] = {}
+    for (person_id, pi, cabin) in ctx.cabin_x:
+        if (person_id, pi, cabin) in ctx.disabled_cabins:
+            continue
+        enabled.setdefault(pi, set()).add(cabin)
+
+    costs: dict[tuple[int, str], int] = {}
+    missing: list[str] = []
+    for pi, cabins in sorted(enabled.items()):
+        pair = ctx.flight_pairs[pi]
+        for cabin in sorted(cabins):
+            total, reason = pair_cabin_cost(
+                ctx.leg_view, ctx.resources, pair, cabin
+            )
+            if total is None:
+                missing.append(reason or f"{pair.id}/{cabin} 缺价")
+            else:
+                costs[(pi, cabin)] = total
+
+    if missing:
+        reason = "；".join(missing[:6])
+        if config.require_complete_prices:
+            raise EffectiveConfigError(f"已确认补齐价格,但资源仍不完整:{reason}")
+        return False, reason, []
+
     terms = []
-    for person_id in ctx.person_by_id:
-        for pi, pair in enumerate(ctx.flight_pairs):
-            ob_id = pair.attrs.get("outbound", "")
-            rt_id = pair.attrs.get("return", "")
-            f_ob = ctx.flight_by_id.get(ob_id)
-            f_rt = ctx.flight_by_id.get(rt_id)
-            if not f_ob:
-                continue
-            for cabin in CABIN_NAMES:
-                cabin_var = ctx.cabin_x.get((person_id, pi, cabin))
-                if cabin_var is None:
-                    continue
-                price_ob = f_ob.attrs.get("团队票价", {}).get(cabin, 0)
-                tax_ob = f_ob.attrs.get("税费", 0)
-                price_rt = f_rt.attrs.get("团队票价", {}).get(cabin, 0) if f_rt else 0
-                tax_rt = f_rt.attrs.get("税费", 0) if f_rt else 0
-                unit_cost = price_ob + tax_ob + price_rt + tax_rt
-                if unit_cost > 0:
-                    terms.append(cabin_var * int(round(unit_cost)))
-    return terms
+    for (person_id, pi, cabin), var in ctx.cabin_x.items():
+        if (person_id, pi, cabin) in ctx.disabled_cabins:
+            continue
+        cost = costs.get((pi, cabin))
+        if cost is None:
+            # 启用舱位已在上方检查,理论上不会发生。
+            return False, f"缺少成本:{ctx.flight_pairs[pi].id}/{cabin}", []
+        if cost:
+            terms.append(var * cost)
+    return True, "", terms
 
 
 def _extract_assignments(ctx: CompilerContext, solver) -> list[Assignment]:
@@ -335,13 +398,37 @@ def solve_from_session(session_dir: str | Path) -> dict:
     session_dir = Path(session_dir)
     constraints = load_constraints(session_dir / "constraints.json")
     resources = load_resources(session_dir / "resources.json")
-    result = solve(constraints, resources)
+
+    effective_config = None
+    report_path = session_dir / "preflight_report.json"
+    if report_path.exists():
+        from .preflight import assert_can_solve, new_confirmation_store
+
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        confirmations_path = session_dir / "preflight_confirmations.json"
+        if confirmations_path.exists():
+            store = json.loads(confirmations_path.read_text(encoding="utf-8"))
+        else:
+            store = new_confirmation_store(report.get("file_version", ""))
+        assert_can_solve(report, store)
+        effective_config = derive_effective_config(report, store)
+        if effective_config.cost_mode == COST_UNRESOLVED:
+            raise ValueError(effective_config.cost_reason or "缺价模式未确认,禁止求解")
+
+    result = solve(
+        constraints,
+        resources,
+        effective_config=effective_config,
+    )
 
     if isinstance(result, Solution):
         return {
             "status": result.status,
             "convenience_score": result.convenience_score,
             "cost_score": result.cost_score,
+            "cost_complete": result.cost_complete,
+            "cost_optimization": result.cost_optimization,
+            "cost_reason": result.cost_reason,
             "num_assigned": len(result.assignments),
             "assignments": [
                 {
