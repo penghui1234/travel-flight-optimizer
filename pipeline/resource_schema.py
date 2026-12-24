@@ -120,7 +120,11 @@ def normalize_resources_document(data: Any) -> dict[str, Any]:
         raise ResourceValidationError("resources 文档必须包含对象 resources")
     raw = data["resources"]
     normalized: dict[str, list[dict[str, Any]]] = {}
-    for resource_type in pack.resource_keys:
+    resource_types = list(pack.resource_keys)
+    for optional_type in getattr(pack, "optional_resource_keys", ()):
+        if optional_type in raw:
+            resource_types.append(optional_type)
+    for resource_type in resource_types:
         items = raw.get(resource_type, [])
         if not isinstance(items, list):
             _fail(f"resources.{resource_type}", "必须是数组")

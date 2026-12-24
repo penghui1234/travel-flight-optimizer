@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import boto3
+from botocore.exceptions import ClientError
 from pathlib import Path
 
 s3 = boto3.client("s3")
@@ -17,6 +18,43 @@ BUCKET = os.environ["BUCKET"]
 
 # pipeline 模块与本文件同级打包
 sys.path.insert(0, "/var/task")
+
+
+def _assert_preflight_allows_solve(session_id, tmpdir):
+    """服务端求解门禁:预检报告存在时,未解除阻断项不得求解。"""
+    from pipeline.preflight import (
+        PreflightBlockedError,
+        assert_can_solve,
+        new_confirmation_store,
+    )
+
+    prefix = f"sessions/{session_id}"
+    report_path = Path(tmpdir) / "preflight_report.json"
+    try:
+        s3.download_file(BUCKET, f"{prefix}/preflight_report.json", str(report_path))
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if code in {"404", "NoSuchKey", "NotFound"}:
+            return  # 旧格式任务没有预检报告。
+        raise
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    store = None
+    confirmations_path = Path(tmpdir) / "preflight_confirmations.json"
+    try:
+        s3.download_file(
+            BUCKET, f"{prefix}/preflight_confirmations.json", str(confirmations_path)
+        )
+        store = json.loads(confirmations_path.read_text(encoding="utf-8"))
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if code not in {"404", "NoSuchKey", "NotFound"}:
+            raise
+    if store is None:
+        store = new_confirmation_store(report.get("file_version", ""))
+    try:
+        assert_can_solve(report, store)
+    except PreflightBlockedError as exc:
+        raise ValueError(f"预检阻断项未解除，Solver 拒绝执行：{exc}") from exc
 
 
 def handler(event, context):
@@ -38,6 +76,8 @@ def handler(event, context):
         # 下载 constraints.json + resources.json
         for fname in ["constraints.json", "resources.json"]:
             s3.download_file(BUCKET, f"{prefix}/{fname}", str(tmpdir / fname))
+
+        _assert_preflight_allows_solve(session_id, tmpdir)
 
         # 动态导入（打包在 Lambda zip 中）
         from pipeline.constraints import load_constraints

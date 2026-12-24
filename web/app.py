@@ -30,6 +30,12 @@ import sys, os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # 供 rule_platform 以顶层模块导入
 from pipeline.resource_schema import ResourceValidationError, normalize_resources_document
+from pipeline.preflight import (
+    StaleConfirmationError,
+    confirm_issue,
+    evaluate_preflight,
+    new_confirmation_store,
+)
 from pipeline.rule_store import ProfileNotFoundError
 from rule_platform import (
     FREEZE_ERRORS,
@@ -162,6 +168,27 @@ def _put_s3_json(key, data):
     s3.put_object(Bucket=BUCKET, Key=key,
                   Body=json.dumps(data, ensure_ascii=False, indent=2),
                   ContentType="application/json")
+
+
+def _preflight_state(sid):
+    """读取预检报告与确认记录;无报告(旧格式)返回 None。"""
+    report = _load_s3_json(f"sessions/{sid}/preflight_report.json")
+    if not report:
+        return None
+    store = _load_s3_json(f"sessions/{sid}/preflight_confirmations.json")
+    if not store:
+        store = new_confirmation_store(report.get("file_version", ""))
+    state = evaluate_preflight(report, store)
+    state["report"] = report
+    return state
+
+
+def _preflight_block(sid):
+    """服务端门禁:返回未解除的预检状态;可求解/旧格式返回 None。"""
+    state = _preflight_state(sid)
+    if state and not state["can_solve"]:
+        return state
+    return None
 
 
 def _get_execution_status(execution_arn):
@@ -854,6 +881,8 @@ def review_resources(sid):
         flash("资源数据尚未就绪，请稍后刷新", "error")
         return redirect(url_for("session_status", sid=sid))
 
+    preflight = _preflight_state(sid)
+
     # 合并 4 个资源提取结果（State Machine 分别保存）
     def _safe(d, key):
         # people_llm.json 与 lcc_llm.json 都可能以数组形式存储。
@@ -880,6 +909,9 @@ def review_resources(sid):
                 "airline":     _safe(lcc,     "airlines"),
             }
         }
+        legs = _safe(flights, "legs")
+        if legs:
+            llm_resources["resources"]["leg"] = legs
 
     if request.method == "POST":
         resources_json = request.form.get("resources_json", "")
@@ -890,6 +922,7 @@ def review_resources(sid):
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
+                                   preflight=preflight,
                                    active_page="task")
 
         try:
@@ -899,6 +932,19 @@ def review_resources(sid):
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
+                                   preflight=preflight,
+                                   active_page="task")
+
+        if preflight and not preflight["can_solve"]:
+            flash(
+                "预检阻断项未解除，不能保存并进入求解："
+                + "、".join(sorted({i["code"] for i in preflight["unresolved_blockers"]})),
+                "error",
+            )
+            return render_template("review_resources.html",
+                                   sid=sid, llm_resources=llm_resources,
+                                   resources_json=resources_json,
+                                   preflight=preflight,
                                    active_page="task")
 
         # 审核资源可能很大，不能放进 Step Functions task token 的回调负载。
@@ -946,6 +992,7 @@ def review_resources(sid):
                            sid=sid,
                            llm_resources=llm_resources,
                            resources_json=resources_json,
+                           preflight=preflight,
                            active_page="task")
 
 
@@ -1140,7 +1187,7 @@ def _api_resources(sid):
     flights = _load_s3_json(f"sessions/{sid}/flights_llm.json")
     conns = _load_s3_json(f"sessions/{sid}/connections_llm.json")
     lcc = _load_s3_json(f"sessions/{sid}/lcc_llm.json")
-    return review, {
+    resources = {
         "version": 1,
         "resources": {
             "person": safe(people, "persons"),
@@ -1150,6 +1197,10 @@ def _api_resources(sid):
             "airline": safe(lcc, "airlines"),
         },
     }
+    legs = safe(flights, "legs")
+    if legs:
+        resources["resources"]["leg"] = legs
+    return review, resources
 
 
 def _api_delete(key):
@@ -1393,7 +1444,9 @@ def api_review_resources(sid):
     if not review:
         return jsonify({"error": "资源数据尚未就绪"}), 404
     if request.method == "GET":
-        return jsonify(data)
+        payload = dict(data)
+        payload["preflight"] = _preflight_state(sid)
+        return jsonify(payload)
 
     parsed = request.get_json(silent=True)
     if not isinstance(parsed, dict):
@@ -1402,6 +1455,13 @@ def api_review_resources(sid):
         parsed = normalize_resources_document(parsed)
     except ResourceValidationError as exc:
         return jsonify({"error": f"资源校验失败：{exc}"}), 400
+
+    blocked = _preflight_block(sid)
+    if blocked:
+        return jsonify({
+            "error": "预检阻断项未解除，不能保存并进入求解",
+            "preflight": blocked,
+        }), 409
 
     # 完整资源直接持久化到 S3；Step Functions callback 仅传递控制信息。
     resource_key = f"sessions/{sid}/resources.json"
@@ -1430,6 +1490,48 @@ def api_review_resources(sid):
     meta["step"] = step
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
     return jsonify({"ok": True})
+
+
+@app.route("/api/session/<sid>/preflight")
+def api_preflight(sid):
+    state = _preflight_state(sid)
+    if not state:
+        return jsonify({"error": "该任务没有预检报告"}), 404
+    return jsonify(state)
+
+
+@app.route("/api/session/<sid>/preflight/confirm", methods=["POST"])
+def api_preflight_confirm(sid):
+    report = _load_s3_json(f"sessions/{sid}/preflight_report.json")
+    if not report:
+        return jsonify({"error": "该任务没有预检报告"}), 404
+    payload = request.get_json(silent=True) or {}
+    issue_id = str(payload.get("issue_id") or "").strip()
+    value = str(payload.get("value") or "").strip()
+    if not issue_id or not value:
+        return jsonify({"error": "issue_id 和 value 不能为空"}), 400
+    store = _load_s3_json(f"sessions/{sid}/preflight_confirmations.json")
+    if not store:
+        store = new_confirmation_store(report.get("file_version", ""))
+    try:
+        store = confirm_issue(
+            store,
+            report,
+            issue_id,
+            confirmed_by=(g.current_user or {}).get("email", "unknown"),
+            value=value,
+            note=str(payload.get("note") or ""),
+        )
+    except StaleConfirmationError as exc:
+        return jsonify({"error": str(exc), "code": "stale_confirmation"}), 409
+    except KeyError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    _put_s3_json(f"sessions/{sid}/preflight_confirmations.json", store)
+    state = evaluate_preflight(report, store)
+    state["report"] = report
+    return jsonify(state)
 
 
 @app.route("/api/session/<sid>/result")

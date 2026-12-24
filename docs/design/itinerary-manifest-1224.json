@@ -1,0 +1,479 @@
+{
+  "format": "itinerary_plan",
+  "sheet": "机票方案",
+  "counts": {
+    "legs": 60,
+    "itineraries": 30,
+    "pairs": 15
+  },
+  "pairs": [
+    {
+      "id": "PAIR-北京-1",
+      "port": "北京",
+      "index": 1,
+      "outbound": {
+        "id": "IT-北京-1-去",
+        "rows": [
+          3,
+          4
+        ]
+      },
+      "return": {
+        "id": "IT-北京-1-回",
+        "rows": [
+          5,
+          6
+        ]
+      },
+      "source_rows": [
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    {
+      "id": "PAIR-北京-2",
+      "port": "北京",
+      "index": 2,
+      "outbound": {
+        "id": "IT-北京-2-去",
+        "rows": [
+          8,
+          9
+        ]
+      },
+      "return": {
+        "id": "IT-北京-2-回",
+        "rows": [
+          10,
+          11
+        ]
+      },
+      "source_rows": [
+        8,
+        9,
+        10,
+        11
+      ]
+    },
+    {
+      "id": "PAIR-北京-3",
+      "port": "北京",
+      "index": 3,
+      "outbound": {
+        "id": "IT-北京-3-去",
+        "rows": [
+          13,
+          14
+        ]
+      },
+      "return": {
+        "id": "IT-北京-3-回",
+        "rows": [
+          15,
+          16
+        ]
+      },
+      "source_rows": [
+        13,
+        14,
+        15,
+        16
+      ]
+    },
+    {
+      "id": "PAIR-北京-4",
+      "port": "北京",
+      "index": 4,
+      "outbound": {
+        "id": "IT-北京-4-去",
+        "rows": [
+          18,
+          19
+        ]
+      },
+      "return": {
+        "id": "IT-北京-4-回",
+        "rows": [
+          20,
+          21
+        ]
+      },
+      "source_rows": [
+        18,
+        19,
+        20,
+        21
+      ]
+    },
+    {
+      "id": "PAIR-上海-1",
+      "port": "上海",
+      "index": 1,
+      "outbound": {
+        "id": "IT-上海-1-去",
+        "rows": [
+          23,
+          24
+        ]
+      },
+      "return": {
+        "id": "IT-上海-1-回",
+        "rows": [
+          25,
+          26
+        ]
+      },
+      "source_rows": [
+        23,
+        24,
+        25,
+        26
+      ]
+    },
+    {
+      "id": "PAIR-上海-2",
+      "port": "上海",
+      "index": 2,
+      "outbound": {
+        "id": "IT-上海-2-去",
+        "rows": [
+          27,
+          28
+        ]
+      },
+      "return": {
+        "id": "IT-上海-2-回",
+        "rows": [
+          29,
+          30
+        ]
+      },
+      "source_rows": [
+        27,
+        28,
+        29,
+        30
+      ]
+    },
+    {
+      "id": "PAIR-上海-3",
+      "port": "上海",
+      "index": 3,
+      "outbound": {
+        "id": "IT-上海-3-去",
+        "rows": [
+          32,
+          33
+        ]
+      },
+      "return": {
+        "id": "IT-上海-3-回",
+        "rows": [
+          34,
+          35
+        ]
+      },
+      "source_rows": [
+        32,
+        33,
+        34,
+        35
+      ]
+    },
+    {
+      "id": "PAIR-上海-4",
+      "port": "上海",
+      "index": 4,
+      "outbound": {
+        "id": "IT-上海-4-去",
+        "rows": [
+          37,
+          38
+        ]
+      },
+      "return": {
+        "id": "IT-上海-4-回",
+        "rows": [
+          39,
+          40
+        ]
+      },
+      "source_rows": [
+        37,
+        38,
+        39,
+        40
+      ]
+    },
+    {
+      "id": "PAIR-上海-5",
+      "port": "上海",
+      "index": 5,
+      "outbound": {
+        "id": "IT-上海-5-去",
+        "rows": [
+          42,
+          43
+        ]
+      },
+      "return": {
+        "id": "IT-上海-5-回",
+        "rows": [
+          44,
+          45
+        ]
+      },
+      "source_rows": [
+        42,
+        43,
+        44,
+        45
+      ]
+    },
+    {
+      "id": "PAIR-广州-1",
+      "port": "广州",
+      "index": 1,
+      "outbound": {
+        "id": "IT-广州-1-去",
+        "rows": [
+          47,
+          48
+        ]
+      },
+      "return": {
+        "id": "IT-广州-1-回",
+        "rows": [
+          49,
+          50
+        ]
+      },
+      "source_rows": [
+        47,
+        48,
+        49,
+        50
+      ]
+    },
+    {
+      "id": "PAIR-深圳-1",
+      "port": "深圳",
+      "index": 1,
+      "outbound": {
+        "id": "IT-深圳-1-去",
+        "rows": [
+          52,
+          53
+        ]
+      },
+      "return": {
+        "id": "IT-深圳-1-回",
+        "rows": [
+          54,
+          55
+        ]
+      },
+      "source_rows": [
+        52,
+        53,
+        54,
+        55
+      ]
+    },
+    {
+      "id": "PAIR-杭州-1",
+      "port": "杭州",
+      "index": 1,
+      "outbound": {
+        "id": "IT-杭州-1-去",
+        "rows": [
+          57,
+          58
+        ]
+      },
+      "return": {
+        "id": "IT-杭州-1-回",
+        "rows": [
+          59,
+          60
+        ]
+      },
+      "source_rows": [
+        57,
+        58,
+        59,
+        60
+      ]
+    },
+    {
+      "id": "PAIR-香港-1",
+      "port": "香港",
+      "index": 1,
+      "outbound": {
+        "id": "IT-香港-1-去",
+        "rows": [
+          62,
+          63
+        ]
+      },
+      "return": {
+        "id": "IT-香港-1-回",
+        "rows": [
+          64,
+          65
+        ]
+      },
+      "source_rows": [
+        62,
+        63,
+        64,
+        65
+      ]
+    },
+    {
+      "id": "PAIR-香港-2",
+      "port": "香港",
+      "index": 2,
+      "outbound": {
+        "id": "IT-香港-2-去",
+        "rows": [
+          67,
+          68
+        ]
+      },
+      "return": {
+        "id": "IT-香港-2-回",
+        "rows": [
+          69,
+          70
+        ]
+      },
+      "source_rows": [
+        67,
+        68,
+        69,
+        70
+      ]
+    },
+    {
+      "id": "PAIR-香港-3",
+      "port": "香港",
+      "index": 3,
+      "outbound": {
+        "id": "IT-香港-3-去",
+        "rows": [
+          72,
+          73
+        ]
+      },
+      "return": {
+        "id": "IT-香港-3-回",
+        "rows": [
+          74,
+          75
+        ]
+      },
+      "source_rows": [
+        72,
+        73,
+        74,
+        75
+      ]
+    }
+  ],
+  "skipped_rows": [
+    76
+  ],
+  "shared_groups": [
+    {
+      "sheet": "机票方案",
+      "flight_no": "EK191",
+      "shared_leg_id": "PLEG-EK191-20260524-07a6f9",
+      "source_rows": [
+        4,
+        24,
+        48,
+        53,
+        58
+      ],
+      "ports": [
+        "北京",
+        "上海",
+        "广州",
+        "深圳",
+        "杭州"
+      ],
+      "status": "consistent"
+    },
+    {
+      "sheet": "机票方案",
+      "flight_no": "EK192",
+      "shared_leg_id": "PLEG-EK192-20260529-19bd66",
+      "source_rows": [
+        5,
+        25,
+        59
+      ],
+      "ports": [
+        "北京",
+        "上海",
+        "杭州"
+      ],
+      "status": "consistent"
+    },
+    {
+      "sheet": "机票方案",
+      "flight_no": "EK194",
+      "shared_leg_id": "PLEG-EK194-20260529-6e20f3",
+      "source_rows": [
+        49,
+        54
+      ],
+      "ports": [
+        "广州",
+        "深圳"
+      ],
+      "status": "consistent"
+    },
+    {
+      "sheet": "机票方案",
+      "flight_no": "LX138",
+      "shared_leg_id": "PLEG-LX138-20260529-6c5c19",
+      "source_rows": [
+        65,
+        75
+      ],
+      "ports": [
+        "香港",
+        "香港"
+      ],
+      "status": "consistent"
+    }
+  ],
+  "terminal_conflicts": [
+    {
+      "sheet": "机票方案",
+      "flight_no": "AF1025",
+      "candidate_key": "d2c2411542",
+      "source_rows": [
+        20,
+        44
+      ],
+      "ports": [
+        "北京",
+        "上海"
+      ],
+      "origin_terminals": [
+        "T1",
+        "T1"
+      ],
+      "destination_terminals": [
+        "2F",
+        "T6"
+      ],
+      "status": "unconfirmed"
+    }
+  ]
+}

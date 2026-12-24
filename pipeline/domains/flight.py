@@ -28,11 +28,15 @@ from typing import Any
 
 from ..domain_pack import DomainPack, FieldInfo
 from ..resource_schema import _attrs, _fail, _map_number, _number, _text, _time_text
+from ..person_semantics import COMBINED_CABIN_SETS, is_combined_cabin
 
 # ── 资源 schema 具体化(自内核 resource_schema.py 搬入,逐字) ──────────────────
 
 RESOURCE_KEYS = ("person", "flight", "flight_pair", "connection", "airline")
+# leg 是可选资源:旧资源文档没有该键时按旧 flight 投影,新格式才写入。
+OPTIONAL_RESOURCE_KEYS = ("leg",)
 _FLIGHT_REQUIRED = ("口岸", "方向", "总机位", "是否廉航", "团队票价", "税费", "起飞", "抵达")
+_LEG_REQUIRED = ("航班号", "日期", "方向", "出发", "到达", "起飞", "抵达")
 _TEXT_FIELDS = {
     "航司", "航司类型", "口岸", "方向", "日期", "出发", "到达", "起飞",
     "抵达", "飞行时长", "机型", "机上餐食", "出发地", "目的地", "起飞时间",
@@ -56,15 +60,41 @@ def _normalize_person(item: Any, index: int) -> dict[str, Any]:
 
 def _normalize_flight(item: Any, index: int) -> dict[str, Any]:
     resource_id, attrs = _attrs(item, f"resources.flight[{index}]")
-    for key in _FLIGHT_REQUIRED:
-        if key not in attrs:
-            _fail(f"resources.flight[{index}].attrs.{key}", "字段缺失")
     for key in _TEXT_FIELDS:
         if key in attrs:
             attrs[key] = _text(attrs[key], f"resources.flight[{index}].attrs.{key}")
     for key in ("起飞", "抵达", "起飞时间", "到达时间"):
         if key in attrs:
             attrs[key] = _time_text(attrs[key], f"resources.flight[{index}].attrs.{key}")
+    if "leg_ids" in attrs:
+        # 新格式:flight 是逻辑 Itinerary,物理字段在 leg 上,不补假机位/票价。
+        raw_leg_ids = attrs["leg_ids"]
+        if not isinstance(raw_leg_ids, list) or not raw_leg_ids:
+            _fail(f"resources.flight[{index}].attrs.leg_ids", "必须是非空数组")
+        attrs["leg_ids"] = [
+            _text(value, f"resources.flight[{index}].attrs.leg_ids[{i}]", required=True)
+            for i, value in enumerate(raw_leg_ids)
+        ]
+        attrs["口岸"] = _text(attrs.get("口岸"), f"resources.flight[{index}].attrs.口岸", required=True)
+        if attrs.get("方向") not in {"去程", "回程"}:
+            _fail(f"resources.flight[{index}].attrs.方向", "只能是 去程 或 回程")
+        if "总机位" in attrs and attrs["总机位"] is not None:
+            attrs["总机位"] = _map_number(
+                attrs["总机位"], f"resources.flight[{index}].attrs.总机位", integer=True
+            )
+        if "团队票价" in attrs and attrs["团队票价"] is not None:
+            attrs["团队票价"] = _map_number(
+                attrs["团队票价"], f"resources.flight[{index}].attrs.团队票价", integer=False
+            )
+        if "税费" in attrs and attrs["税费"] is not None:
+            attrs["税费"] = _number(attrs["税费"], f"resources.flight[{index}].attrs.税费")
+        if attrs.get("是否廉航") is not None and not isinstance(attrs["是否廉航"], bool):
+            _fail(f"resources.flight[{index}].attrs.是否廉航", "必须是布尔值")
+        return {"id": resource_id, "attrs": attrs}
+
+    for key in _FLIGHT_REQUIRED:
+        if key not in attrs:
+            _fail(f"resources.flight[{index}].attrs.{key}", "字段缺失")
     for key in ("起飞", "抵达"):
         if not attrs.get(key):
             _fail(f"resources.flight[{index}].attrs.{key}", "航班匹配必须填写")
@@ -81,6 +111,43 @@ def _normalize_flight(item: Any, index: int) -> dict[str, Any]:
     return {"id": resource_id, "attrs": attrs}
 
 
+def _normalize_leg(item: Any, index: int) -> dict[str, Any]:
+    resource_id, attrs = _attrs(item, f"resources.leg[{index}]")
+    for key in _LEG_REQUIRED:
+        if key not in attrs:
+            _fail(f"resources.leg[{index}].attrs.{key}", "字段缺失")
+    for key in (
+        "航班号", "日期", "方向", "出发", "到达", "归一化出发", "归一化到达",
+        "出发机场", "到达机场", "出发航站楼", "到达航站楼", "航司", "航空公司",
+        "飞行时长", "飞行周期", "机型", "转机时间", "口岸", "共享航段ID",
+        "共享候选键", "物理键", "来源工作表",
+    ):
+        if key in attrs:
+            attrs[key] = _text(attrs[key], f"resources.leg[{index}].attrs.{key}")
+    for key in ("起飞", "抵达", "起飞时间", "到达时间"):
+        if key in attrs and attrs[key] is not None:
+            attrs[key] = _time_text(attrs[key], f"resources.leg[{index}].attrs.{key}")
+    if attrs.get("方向") not in {"去程", "回程"}:
+        _fail(f"resources.leg[{index}].attrs.方向", "只能是 去程 或 回程")
+    if "总机位" in attrs and attrs["总机位"] is not None:
+        attrs["总机位"] = _map_number(
+            attrs["总机位"], f"resources.leg[{index}].attrs.总机位", integer=True
+        )
+    if "团队票价" in attrs and attrs["团队票价"] is not None:
+        attrs["团队票价"] = _map_number(
+            attrs["团队票价"], f"resources.leg[{index}].attrs.团队票价", integer=False
+        )
+    if "税费" in attrs and attrs["税费"] is not None:
+        attrs["税费"] = _number(attrs["税费"], f"resources.leg[{index}].attrs.税费")
+    if attrs.get("是否廉航") is not None and not isinstance(attrs["是否廉航"], bool):
+        _fail(f"resources.leg[{index}].attrs.是否廉航", "必须是布尔值")
+    if "来源行" in attrs and attrs["来源行"] is not None:
+        attrs["来源行"] = _number(
+            attrs["来源行"], f"resources.leg[{index}].attrs.来源行", integer=True
+        )
+    return {"id": resource_id, "attrs": attrs}
+
+
 def _normalize_pair(item: Any, index: int) -> dict[str, Any]:
     path = f"resources.flight_pair[{index}]"
     if not isinstance(item, dict):
@@ -91,9 +158,12 @@ def _normalize_pair(item: Any, index: int) -> dict[str, Any]:
         attrs = {key: item.get(key) for key in ("outbound", "return")}
     if not isinstance(attrs, dict):
         _fail(f"{path}.attrs", "必须是对象")
+    attrs = dict(attrs)
     outbound = _text(attrs.get("outbound"), f"{path}.attrs.outbound", required=True)
     returning = _text(attrs.get("return"), f"{path}.attrs.return", required=True)
-    return {"id": resource_id, "attrs": {"outbound": outbound, "return": returning}}
+    attrs["outbound"] = outbound
+    attrs["return"] = returning
+    return {"id": resource_id, "attrs": attrs}
 
 
 def _normalize_generic(item: Any, resource_type: str, index: int) -> dict[str, Any]:
@@ -118,6 +188,8 @@ def _normalize_item(resource_type: str, item: Any, index: int) -> dict[str, Any]
         return _normalize_flight(item, index)
     if resource_type == "flight_pair":
         return _normalize_pair(item, index)
+    if resource_type == "leg":
+        return _normalize_leg(item, index)
     return _normalize_generic(item, resource_type, index)
 
 
@@ -140,7 +212,7 @@ def _validate_active_people(persons: list[dict[str, Any]]) -> None:
         for key in required:
             if not isinstance(attrs.get(key), str) or not attrs[key].strip():
                 _fail(f"resources.person[{index}].attrs.{key}", "活跃人员必须填写")
-        if attrs["可乘坐舱位"] not in _CABIN_OPTIONS:
+        if attrs["可乘坐舱位"] not in _CABIN_OPTIONS and not is_combined_cabin(attrs["可乘坐舱位"]):
             _fail(f"resources.person[{index}].attrs.可乘坐舱位", "不是支持的舱位")
 
 
@@ -154,6 +226,46 @@ def _validate_document(normalized: dict[str, list[dict[str, Any]]]) -> None:
             _fail(f"resources.flight_pair[{index}].attrs.outbound", "引用的航班不存在")
         if attrs["return"] not in flight_ids:
             _fail(f"resources.flight_pair[{index}].attrs.return", "引用的航班不存在")
+
+    legs = normalized.get("leg", [])
+    if legs:
+        leg_by_id = {item["id"]: item for item in legs}
+        flight_by_id = {item["id"]: item for item in normalized["flight"]}
+        for index, flight in enumerate(normalized["flight"]):
+            attrs = flight["attrs"]
+            if "leg_ids" not in attrs:
+                continue
+            previous_row = 0
+            for leg_index, leg_id in enumerate(attrs["leg_ids"]):
+                leg = leg_by_id.get(leg_id)
+                if leg is None:
+                    _fail(
+                        f"resources.flight[{index}].attrs.leg_ids[{leg_index}]",
+                        f"引用的航段不存在: {leg_id}",
+                    )
+                if leg["attrs"].get("方向") != attrs.get("方向"):
+                    _fail(
+                        f"resources.flight[{index}].attrs.leg_ids[{leg_index}]",
+                        "航段方向与行程方向不一致",
+                    )
+                source_row = leg["attrs"].get("来源行")
+                if isinstance(source_row, int):
+                    if source_row <= previous_row:
+                        _fail(
+                            f"resources.flight[{index}].attrs.leg_ids",
+                            "航段顺序与来源行不一致",
+                        )
+                    previous_row = source_row
+        for index, pair in enumerate(normalized["flight_pair"]):
+            attrs = pair["attrs"]
+            for key, expected in (("outbound", "去程"), ("return", "回程")):
+                flight = flight_by_id.get(attrs[key])
+                if flight is not None and flight["attrs"].get("方向") != expected:
+                    _fail(
+                        f"resources.flight_pair[{index}].attrs.{key}",
+                        f"引用的行程方向必须是{expected}",
+                    )
+
     active_count = sum(
         1 for person in normalized["person"]
         if all(person["attrs"].get(key) == value for key, value in _ACTIVE_FILTER.items())
@@ -249,6 +361,7 @@ PACK = DomainPack(
     name="flight",
     label_zh="航班排班",
     resource_keys=RESOURCE_KEYS,
+    optional_resource_keys=OPTIONAL_RESOURCE_KEYS,
     normalize_item=_normalize_item,
     validate_document=_validate_document,
     field_dictionary=_FIELD_DICTIONARY,
