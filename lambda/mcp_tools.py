@@ -41,7 +41,11 @@ from pipeline.itinerary import (
     parse_itinerary_workbook,
 )
 from pipeline.person_semantics import person_attrs_from_row, resolve_person_field
-from pipeline.preflight import build_preflight_report
+from pipeline.preflight import (
+    append_audit_event,
+    build_preflight_report,
+    invalidate_confirmations,
+)
 
 
 _LOG_PREVIEW_CHARS = 2000
@@ -1026,6 +1030,52 @@ def _extract_persons_for_itinerary(rules_path, sheet_name):
     return persons
 
 
+def _get_session_json(session_id, filename):
+    try:
+        body = s3.get_object(
+            Bucket=BUCKET, Key=f"sessions/{session_id}/{filename}"
+        )["Body"].read()
+        data = json.loads(body)
+        return data if isinstance(data, dict) else None
+    except ClientError:
+        return None
+    except (TypeError, ValueError):
+        return None
+
+
+def _reset_confirmations_for_new_file(session_id, file_version, *, at=None):
+    """重新上传/重提取产生新 file_version 时作废旧确认并写审计。
+
+    同一文件版本的重跑不清确认;只有版本变化才重置,避免工作流重试误伤。
+    """
+    existing = _get_session_json(session_id, "preflight_confirmations.json")
+    if not existing or existing.get("file_version") == file_version:
+        return None
+    store = invalidate_confirmations(
+        existing,
+        file_version,
+        reason="重新上传航班文件,旧确认已失效",
+        invalidated_by="system:extract",
+        invalidated_at=at,
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/preflight_confirmations.json",
+        Body=json.dumps(store, ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    audit_log = _get_session_json(session_id, "preflight_audit.json")
+    event = store["audit"][-1]
+    audit_log = append_audit_event(audit_log, event)
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/preflight_audit.json",
+        Body=json.dumps(audit_log, ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    return store
+
+
 def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
     """新格式提取:解析 + 预检 + 统一资源投影,不进入求解。"""
     file_version = _session_file_version(session_id, rules_path, hb_path)
@@ -1095,6 +1145,8 @@ def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
         Body=json.dumps(report, ensure_ascii=False, indent=2, default=str),
         ContentType="application/json",
     )
+    # 航班文件重新上传后,旧确认不能用于新版本;保留审计并允许按新版本重新确认。
+    _reset_confirmations_for_new_file(session_id, file_version)
     s3.put_object(
         Bucket=BUCKET,
         Key=f"sessions/{session_id}/itinerary_manifest.json",

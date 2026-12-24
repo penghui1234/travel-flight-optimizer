@@ -79,6 +79,9 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
     软约束优先级可直接修改。核对无误后点击底部「确认」。
   </p>
 
+  {% include "_preflight_panel.html" %}
+  {% include "_itinerary_view.html" %}
+
   {% if unfit_ns.count %}
   <div class="unfit-banner">⚠ <b>{{ unfit_ns.count }} 条规则未能完全自动适配</b>（行内标注「未适配」）。请人工确认处理方式：通过 = 按近似语义执行；退回/删除 = 不执行，并列入结果页「需人工处理」清单。</div>
   {% endif %}

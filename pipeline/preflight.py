@@ -24,6 +24,36 @@ SEVERITY_BLOCKING = "blocking"
 SEVERITY_WARNING = "warning"
 SEVERITY_INFO = "info"
 
+# 警告级别但同样属于求解门禁的问题:未确认前不得进入规则确认/资源确认/求解。
+# 票价缺省模式与转机时间差异都不能静默放行,确认只表示"按该口径继续",
+# 不改写原始资源或规则。
+GATE_WARNING_CODES = frozenset({"price_incomplete", "transfer_time_mismatch"})
+TRANSFER_TIME_OPTIONS = [
+    "use_annotated_transfer_time",
+    "use_schedule_time",
+    "other",
+]
+DEFAULT_GATE_OPTIONS = {
+    "transfer_time_mismatch": TRANSFER_TIME_OPTIONS,
+}
+
+
+def _gate_options(issue: Mapping[str, Any]) -> list[str] | None:
+    """返回问题可选确认值;旧报告缺少 options 时补齐门禁口径。"""
+    options = issue.get("options")
+    if options:
+        return list(options)
+    return DEFAULT_GATE_OPTIONS.get(str(issue.get("code")))
+
+
+def _normalise_gate_issue(issue: dict[str, Any]) -> dict[str, Any]:
+    """让旧预检报告里的转机时间差异也可确认,不改原始 issue。"""
+    if issue.get("code") in DEFAULT_GATE_OPTIONS:
+        issue["confirmable"] = True
+        issue.setdefault("requires_data", False)
+        issue["options"] = _gate_options(issue)
+    return issue
+
 
 class PreflightBlockedError(PermissionError):
     """存在未解除的预检阻断项,服务端拒绝进入求解。"""
@@ -461,7 +491,67 @@ def build_preflight_report(
 
 
 def new_confirmation_store(file_version: str) -> dict[str, Any]:
-    return {"version": 1, "file_version": file_version, "confirmations": {}}
+    return {
+        "version": 1,
+        "file_version": file_version,
+        "confirmations": {},
+        "audit": [],
+    }
+
+
+def _audit_event(action: str, **fields: Any) -> dict[str, Any]:
+    event = {"action": action}
+    event.update(fields)
+    return event
+
+
+def invalidate_confirmations(
+    store: Mapping[str, Any] | None,
+    new_file_version: str,
+    *,
+    reason: str = "重新上传航班文件",
+    invalidated_by: str = "system",
+    invalidated_at: str | None = None,
+) -> dict[str, Any]:
+    """文件版本变化后作废旧确认,保留审计历史并返回新版本空确认存储。"""
+    store = store or new_confirmation_store(new_file_version)
+    old_version = str(store.get("file_version") or "")
+    old_records = list((store.get("confirmations") or {}).values())
+    at = invalidated_at or datetime.now(timezone.utc).isoformat()
+    audit = list(store.get("audit") or [])
+    audit.append(_audit_event(
+        "invalidate",
+        reason=reason,
+        previous_file_version=old_version,
+        file_version=new_file_version,
+        invalidated_by=invalidated_by,
+        invalidated_at=at,
+        invalidated_count=len(old_records),
+    ))
+    return {
+        "version": 1,
+        "file_version": new_file_version,
+        "confirmations": {},
+        "audit": audit,
+        "invalidated": {
+            "file_version": old_version,
+            "reason": reason,
+            "invalidated_by": invalidated_by,
+            "invalidated_at": at,
+            "confirmations": old_records,
+        },
+    }
+
+
+def append_audit_event(
+    audit_log: Mapping[str, Any] | None,
+    event: Mapping[str, Any],
+) -> dict[str, Any]:
+    """追加到会话级 preflight_audit.json;不修改入参。"""
+    log = copy.deepcopy(dict(audit_log or {"version": 1, "events": []}))
+    log.setdefault("version", 1)
+    log.setdefault("events", []).append(copy.deepcopy(dict(event)))
+    return log
 
 
 def confirm_issue(
@@ -474,7 +564,10 @@ def confirm_issue(
     note: str = "",
     confirmed_at: str | None = None,
 ) -> dict[str, Any]:
-    """记录一条确认;不修改 report,返回更新后的 store。"""
+    """记录一条确认;不修改 report,返回更新后的 store。
+
+    确认只表示"按该口径继续",不改写原始资源/规则/客户映射。
+    """
     if store.get("file_version") != report.get("file_version"):
         raise StaleConfirmationError("文件已重新上传,旧确认不能用于新版本")
     issue = next(
@@ -483,19 +576,30 @@ def confirm_issue(
     )
     if issue is None:
         raise KeyError(f"预检问题不存在: {issue_id}")
-    options = issue.get("options")
+    options = _gate_options(issue)
     if options and value not in options:
         raise ValueError(f"确认值必须是 {options} 之一")
+    at = confirmed_at or datetime.now(timezone.utc).isoformat()
     store = copy.deepcopy(store)
     store.setdefault("confirmations", {})[issue_id] = {
         "issue_id": issue_id,
         "code": issue["code"],
         "file_version": report["file_version"],
         "confirmed_by": confirmed_by,
-        "confirmed_at": confirmed_at or datetime.now(timezone.utc).isoformat(),
+        "confirmed_at": at,
         "value": value,
         "note": note,
     }
+    store.setdefault("audit", []).append(_audit_event(
+        "confirm",
+        issue_id=issue_id,
+        code=issue["code"],
+        file_version=report["file_version"],
+        confirmed_by=confirmed_by,
+        confirmed_at=at,
+        value=value,
+        note=note,
+    ))
     return store
 
 
@@ -503,40 +607,87 @@ def evaluate_preflight(
     report: Mapping[str, Any],
     store: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """把确认应用到报告,返回可审计的门禁状态;不修改入参。"""
+    """把确认应用到报告,返回可审计的门禁状态;不修改入参。
+
+    ``can_solve``/``unresolved_blockers`` 保持阶段一语义(仅阻断级问题),
+    供旧调用方兼容;Web 页面与求解入口使用 ``gate_can_pass``/``gate_issues``,
+    额外覆盖缺票价模式与转机时间差异等必须确认的警告项。
+    """
     file_version = report.get("file_version")
     store = store or new_confirmation_store(str(file_version))
     same_version = store.get("file_version") == file_version
     records = store.get("confirmations", {}) if same_version else {}
     stale_records = [] if same_version else list(store.get("confirmations", {}).values())
+    invalidated = store.get("invalidated") or {}
+    invalidated_ids = {
+        record.get("issue_id")
+        for record in invalidated.get("confirmations", [])
+    }
+    reupload_pending = bool(invalidated) and not records
+    if reupload_pending and not stale_records:
+        stale_records = list(invalidated.get("confirmations", []))
 
     evaluated_issues = []
     unresolved = []
+    gate_issues = []
     for original in report.get("issues", []):
-        issue = copy.deepcopy(original)
+        issue = _normalise_gate_issue(copy.deepcopy(original))
         record = records.get(issue["issue_id"])
         if record:
             issue["confirmation"] = record
             issue["confirmation_status"] = "confirmed"
         elif not same_version and issue["issue_id"] in store.get("confirmations", {}):
             issue["confirmation_status"] = "stale"
+        elif issue["issue_id"] in invalidated_ids:
+            # 重传后已重置确认存储:旧记录保留在审计中,状态明确标为失效。
+            issue["confirmation_status"] = "stale"
         else:
             issue["confirmation_status"] = "none"
         resolved = bool(record) and issue.get("confirmable", False) \
             and not issue.get("requires_data", False)
         issue["resolved"] = resolved
+        gate_required = (
+            issue["severity"] == SEVERITY_BLOCKING
+            or issue.get("code") in GATE_WARNING_CODES
+        )
+        issue["gate_required"] = gate_required
         evaluated_issues.append(issue)
         if issue["severity"] == SEVERITY_BLOCKING and not resolved:
             unresolved.append(issue)
+        if gate_required and not resolved:
+            gate_issues.append(issue)
+    gate_reasons = [
+        f"{issue.get('message', issue.get('code'))}"
+        f"（处理：{issue.get('resolution', '请确认或补充数据')}）"
+        for issue in gate_issues
+    ]
     return {
         "file_version": file_version,
         "confirmation_file_version": store.get("file_version"),
-        "stale": not same_version,
+        "stale": not same_version or reupload_pending,
         "stale_confirmations": stale_records,
+        "invalidated": invalidated or None,
+        "audit": list(store.get("audit") or []),
         "can_solve": not unresolved,
         "unresolved_blockers": unresolved,
+        "gate_can_pass": not gate_issues,
+        "gate_issues": gate_issues,
+        "gate_reasons": gate_reasons,
         "issues": evaluated_issues,
     }
+
+
+def assert_gate_open(
+    report: Mapping[str, Any],
+    store: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Web/服务端入口门禁:阻断项、缺价模式、转机时间差异均需解除。"""
+    state = evaluate_preflight(report, store)
+    if not state["gate_can_pass"]:
+        raise PreflightBlockedError(
+            "预检未通过，不能继续：" + "；".join(state["gate_reasons"])
+        )
+    return state
 
 
 def assert_can_solve(

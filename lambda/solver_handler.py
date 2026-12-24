@@ -63,12 +63,19 @@ def _assert_preflight_allows_solve(session_id, tmpdir):
     except PreflightBlockedError as exc:
         raise ValueError(f"预检阻断项未解除，Solver 拒绝执行：{exc}") from exc
 
-    for issue in state.get("issues", []):
-        if issue.get("code") == "price_incomplete" and not issue.get("resolved"):
+    for issue in state.get("gate_issues", []):
+        if issue.get("severity") != "warning":
+            continue
+        if issue.get("code") == "price_incomplete":
             raise ValueError(
                 "缺票价模式未确认，Solver 拒绝执行:"
                 "请先补齐价格或确认在缺少成本目标的情况下继续求解"
             )
+        raise ValueError(
+            "预检待确认项未解除，Solver 拒绝执行:"
+            f"{issue.get('message', issue.get('code'))}"
+            f"({issue.get('resolution', '请确认')})"
+        )
 
     config = derive_effective_config(report, store)
     if config.capacity_basis != "total_only":
