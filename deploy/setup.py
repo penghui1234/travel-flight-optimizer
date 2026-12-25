@@ -346,6 +346,33 @@ def _ensure_api_key_secret_support() -> None:
     )
 
 
+def _ensure_harness_memory_support() -> None:
+    """补齐旧 botocore 缺失的 Harness 显式禁用记忆 shape。
+
+    requirements.txt 固定的 boto3/botocore 1.42.97 尚未包含 disabled 成员，
+    但服务端已支持。CreateHarness 的 memory 是 union，直接补 disabled；
+    UpdateHarness 的 memory 通过 optionalValue 包装，补其内部 shape。
+    """
+    resolver = ctl.meta.service_model._shape_resolver
+    disabled_shape = StructureShape(
+        "HarnessDisabledMemoryConfiguration",
+        {"type": "structure", "members": {}},
+        resolver,
+    )
+    create_memory = ctl.meta.service_model.operation_model(
+        "CreateHarness"
+    ).input_shape.members["memory"]
+    if "disabled" not in create_memory.members:
+        create_memory.members["disabled"] = disabled_shape
+
+    update_memory = ctl.meta.service_model.operation_model(
+        "UpdateHarness"
+    ).input_shape.members["memory"]
+    optional_value = update_memory.members["optionalValue"]
+    if "disabled" not in optional_value.members:
+        optional_value.members["disabled"] = disabled_shape
+
+
 def _ensure_litellm_api_key_arn(
     api_key: str | None,
     api_key_arn: str | None,
@@ -529,6 +556,13 @@ HARNESSES = [
     (f"{PROJECT}{suffix}", skill_dir, prompt)
     for suffix, skill_dir, prompt in _HARNESS_SPECS
 ]
+
+# 显式关闭 Harness 记忆：managed memory 会在 user_context 注入历史 session_id，
+# 让跨任务复用同一 Harness 时把抽取结果写到旧 session。
+# CreateHarness 的 memory 是 union，直接传 disabled；UpdateHarness 需要
+# optionalValue 包装，二者分开定义，避免调用处散写。
+HARNESS_MEMORY_DISABLED = {"disabled": {}}
+HARNESS_UPDATE_MEMORY_DISABLED = {"optionalValue": HARNESS_MEMORY_DISABLED}
 
 # 技能已复制到目标项目内，不再依赖 ../cyts3。
 SKILLS_SRC = ROOT / "skills"
@@ -1218,6 +1252,8 @@ def _wait_for_state_machine_active(state_machine_arn: str) -> None:
 def setup_harnesses() -> dict[str, str]:
     harness_ids = {}
 
+    _ensure_harness_memory_support()
+
     print("  Uploading SKILL.md files to S3...")
     for _, skill_dir, _ in HARNESSES:
         skill_src = SKILLS_SRC / skill_dir / "SKILL.md"
@@ -1235,6 +1271,7 @@ def setup_harnesses() -> dict[str, str]:
             response = ctl.create_harness(
                 harnessName=name,
                 executionRoleArn=HARNESS_ROLE_ARN,
+                memory=HARNESS_MEMORY_DISABLED,
             )
             harness_id = response["harness"]["harnessId"]
             print(f"  Creating {name} ({harness_id})...")
@@ -1266,6 +1303,7 @@ def setup_harnesses() -> dict[str, str]:
             "model": model_settings["model"],
             "api_base": model_settings["api_base"],
             "api_key_arn": model_settings["api_key_arn"],
+            "memory": HARNESS_MEMORY_DISABLED,
             "system_prompt": system_prompt,
             "skill_hash": _files_fingerprint([skill_src]),
         }
@@ -1279,6 +1317,7 @@ def setup_harnesses() -> dict[str, str]:
         ctl.update_harness(
             harnessId=harness_ids[name],
             model=_harness_model_config(name),
+            memory=HARNESS_UPDATE_MEMORY_DISABLED,
             systemPrompt=[{"text": system_prompt}],
             skills=[{"path": f"s3://{BUCKET}/skills/{skill_dir}/"}],
         )
