@@ -203,8 +203,11 @@ _ACTIVE_FILTER = {"出席意向": "出席", "国际交通": "公司安排"}
 _CABIN_OPTIONS = ("F", "C", "Y", "头等舱", "头等", "商务舱", "商务", "经济舱", "经济")
 
 
-def _validate_active_people(persons: list[dict[str, Any]]) -> None:
-    required = ("户籍号", "可乘坐舱位", "属地城市", "城市群", "身份")
+def _validate_active_people(
+    persons: list[dict[str, Any]],
+    required: tuple[str, ...] | None = None,
+) -> None:
+    required = required or ("户籍号", "可乘坐舱位", "属地城市", "城市群", "身份")
     for index, person in enumerate(persons):
         attrs = person["attrs"]
         if any(attrs.get(key) != value for key, value in _ACTIVE_FILTER.items()):
@@ -216,9 +219,13 @@ def _validate_active_people(persons: list[dict[str, Any]]) -> None:
             _fail(f"resources.person[{index}].attrs.可乘坐舱位", "不是支持的舱位")
 
 
-def _validate_document(normalized: dict[str, list[dict[str, Any]]]) -> None:
+def _validate_document(
+    normalized: dict[str, list[dict[str, Any]]],
+    *,
+    person_required_fields: tuple[str, ...] | None = None,
+) -> None:
     """DomainPack.validate_document:航班域跨资源校验(与原内核尾部逐字一致)。"""
-    _validate_active_people(normalized["person"])
+    _validate_active_people(normalized["person"], person_required_fields)
     flight_ids = {item["id"] for item in normalized["flight"]}
     for index, pair in enumerate(normalized["flight_pair"]):
         attrs = pair["attrs"]

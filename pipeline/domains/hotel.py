@@ -31,7 +31,11 @@ def _normalize_item(resource_type: str, item: Any, index: int) -> dict[str, Any]
     raise NotImplementedError(_NOT_IMPLEMENTED)
 
 
-def _validate_document(normalized: dict[str, list[dict[str, Any]]]) -> None:
+def _validate_document(
+    normalized: dict[str, list[dict[str, Any]]],
+    *,
+    person_required_fields: tuple[str, ...] | None = None,
+) -> None:
     # TODO(酒店接入):跨资源校验(stay_option -> room_type 引用、日期窗)。
     raise NotImplementedError(_NOT_IMPLEMENTED)
 

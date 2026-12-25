@@ -109,11 +109,18 @@ def _cabins_of_active_pack() -> tuple[str, ...]:
     return _active_pack().cabin_names
 
 
-def normalize_resources_document(data: Any) -> dict[str, Any]:
+def normalize_resources_document(
+    data: Any,
+    *,
+    person_required_fields: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     """Normalize and validate the canonical resources.json document.
 
     通用骨架(内核):resources 结构、数组形状、ID 唯一;逐字段校验与跨资源
     校验分派给当前领域包的 ``normalize_item`` 与 ``validate_document``。
+
+    ``person_required_fields`` 仅供带版本化条件执行配置的文档使用;缺省
+    保持旧格式完整必填校验,不放宽旧 schema。
     """
     pack = _active_pack()
     if not isinstance(data, dict) or not isinstance(data.get("resources"), dict):
@@ -132,6 +139,6 @@ def normalize_resources_document(data: Any) -> dict[str, Any]:
         _unique_ids(result, resource_type)
         normalized[resource_type] = result
 
-    pack.validate_document(normalized)
+    pack.validate_document(normalized, person_required_fields=person_required_fields)
 
     return {"version": data.get("version", 1), "resources": normalized}

@@ -40,8 +40,19 @@ from pipeline.itinerary import (
     detect_itinerary_plan,
     parse_itinerary_workbook,
 )
-from pipeline.person_semantics import person_attrs_from_row, resolve_person_field
+from pipeline.person_semantics import resolve_person_field
+from pipeline.person_extraction import (
+    extract_airline_resources,
+    extract_connection_resources,
+    extract_persons_from_sheet,
+)
+from pipeline.execution import (
+    apply_flight_execution_config,
+    apply_person_execution_config,
+    derive_execution_config,
+)
 from pipeline.preflight import (
+    RuleContext,
     append_audit_event,
     build_preflight_report,
     invalidate_confirmations,
@@ -744,11 +755,27 @@ def _resolve_sheet(profiles, role, required_headers, preferred_names=()):
     )
 
 
-def _resolve_rules_sheet(profiles, data_sheet):
+def _optional_sheet(profiles, role, required_headers):
+    """新格式可选资源表:0 个为显式缺失,1 个使用,多个时报歧义。"""
+    candidates = [
+        profile for profile in profiles
+        if set(required_headers).issubset(profile["headers"])
+    ]
+    if not candidates:
+        return None, None
+    if len(candidates) == 1:
+        return candidates[0]["name"], None
+    names = ", ".join(profile["name"] for profile in candidates)
+    return None, f"{role}：无法唯一识别；候选 sheet：{names}。"
+
+
+def _resolve_rules_sheet(profiles, data_sheet, excluded_names=()):
     """Resolve the non-empty rules sheet without assuming its name or position."""
     candidates = [
         profile for profile in profiles
-        if profile["name"] != data_sheet["name"] and profile["non_empty"] > 0
+        if profile["name"] != data_sheet["name"]
+        and profile["name"] not in set(excluded_names)
+        and profile["non_empty"] > 0
     ]
     if len(candidates) == 1:
         return candidates[0], None
@@ -806,9 +833,51 @@ def _discover_sheet_mapping(rules_path, hb_path):
         )
         if issue:
             issues.append(issue)
+        optional_names = []
+        airline_sheet, airline_issue = _optional_sheet(
+            hb_profiles, "航司标识表",
+            ("航空公司代码", "航空公司名称", "是否廉航"),
+        )
+        if airline_issue:
+            issues.append(airline_issue)
+        if airline_sheet:
+            optional_names.append(airline_sheet)
+            airline_source = "hb"
+        else:
+            airline_sheet, airline_issue = _optional_sheet(
+                rules_profiles, "航司标识表",
+                ("航空公司代码", "航空公司名称", "是否廉航"),
+            )
+            if airline_issue:
+                issues.append(airline_issue)
+            airline_source = "rules" if airline_sheet else None
+            if airline_sheet:
+                optional_names.append(airline_sheet)
+        connection_sheet, connection_issue = _optional_sheet(
+            hb_profiles, "国内联程表",
+            ("出发城市", "到达口岸", "交通工具", "耗时(h)", "价格(元/人)"),
+        )
+        if connection_issue:
+            issues.append(connection_issue)
+        if connection_sheet:
+            optional_names.append(connection_sheet)
+            connection_source = "hb"
+        else:
+            connection_sheet, connection_issue = _optional_sheet(
+                rules_profiles, "国内联程表",
+                ("出发城市", "到达口岸", "交通工具", "耗时(h)", "价格(元/人)"),
+            )
+            if connection_issue:
+                issues.append(connection_issue)
+            connection_source = "rules" if connection_sheet else None
+            if connection_sheet:
+                optional_names.append(connection_sheet)
+
         rules_sheet = None
         if data_sheet:
-            rules_sheet, issue = _resolve_rules_sheet(rules_profiles, data_sheet)
+            rules_sheet, issue = _resolve_rules_sheet(
+                rules_profiles, data_sheet, excluded_names=optional_names
+            )
             if issue:
                 issues.append(issue)
         else:
@@ -821,6 +890,14 @@ def _discover_sheet_mapping(rules_path, hb_path):
                 f"{_format_workbook_profiles('规则文件（rules）', rules_profiles)}\n"
                 f"{_format_workbook_profiles('航班资源文件（hb）', hb_profiles)}"
             )
+        missing_resources = []
+        if not airline_sheet:
+            missing_resources.append("airline")
+        if not connection_sheet:
+            missing_resources.append("connection")
+        plan_headers = next(
+            p["headers"] for p in hb_profiles if p["name"] == plan_sheet
+        )
         return {
             "version": 2,
             "format": FORMAT_ITINERARY,
@@ -830,21 +907,26 @@ def _discover_sheet_mapping(rules_path, hb_path):
             },
             "hb": {
                 "plan": plan_sheet,
-                "airlines": None,
+                "airlines": airline_sheet,
                 "flights": None,
-                "connections": None,
+                "connections": connection_sheet,
             },
             "headers": {
                 "rules": sorted(rules_sheet["headers"]),
                 "data": sorted(data_sheet["headers"]),
-                "plan": sorted(
-                    next(p["headers"] for p in hb_profiles if p["name"] == plan_sheet)
-                ),
+                "plan": sorted(plan_headers),
             },
-            "missing_resources": ["airline", "connection"],
+            "missing_resources": missing_resources,
             "resource_status": {
-                "airline": "pending_confirmation",
-                "connection": "pending_confirmation",
+                "airline": "available" if airline_sheet else "pending_confirmation",
+                "connection": "available" if connection_sheet else "pending_confirmation",
+            },
+            "source_features": {
+                "has_batch_column": "批次" in plan_headers,
+                "airline_sheet": airline_sheet,
+                "connection_sheet": connection_sheet,
+                "airline_source": airline_source,
+                "connection_source": connection_source,
             },
         }
 
@@ -959,8 +1041,8 @@ def _sheet_mapping_prompt(mapping):
             + f"\n规则文本：file=rules、sheet={rules['rules']}；"
             f"人员数据源：file=rules、sheet={rules['data']}；"
             f"机票方案：file=hb、sheet={hb.get('plan')}。"
-            "\n新格式没有航司标识、航班计划、国内联程三张旧表；对应资源为空/待确认，"
-            "不得继续按旧键取值，也不得自行推断廉航、联程或批次。"
+            "\n航司标识/国内联程是可选资源:有对应 sheet 时使用真实数据,"
+            "没有时由条件执行配置显式跳过或默认,不得自行推断。"
             "航班资源由系统解析器生成预检报告，未解除阻断项前不得求解。\n"
         )
     hb = mapping["hb"]
@@ -1002,26 +1084,7 @@ def _read_rules_text(rules_path, sheet_name):
 
 
 def _extract_persons_for_itinerary(rules_path, sheet_name):
-    import pandas as pd
-
-    frame = pd.read_excel(rules_path, sheet_name=sheet_name, engine="openpyxl")
-    persons = []
-    conflicts = []
-    for _, row in frame.iterrows():
-        raw_id = row.get("出席人姓名")
-        if raw_id is None or (isinstance(raw_id, float) and pd.isna(raw_id)):
-            continue
-        person_id = str(raw_id).strip()
-        if not person_id or person_id.lower() in {"nan", "none", "null"} or person_id.startswith("共"):
-            continue
-        attrs, found = person_attrs_from_row(row.to_dict())
-        conflicts.extend(f"{person_id}: {item}" for item in found)
-        if attrs.get("批次") is not None:
-            try:
-                attrs["批次"] = int(float(attrs["批次"]))
-            except (TypeError, ValueError):
-                pass
-        persons.append({"id": person_id, "attrs": attrs})
+    persons, conflicts = extract_persons_from_sheet(rules_path, sheet_name)
     if conflicts:
         raise WorkbookLayoutError(
             "人员标准列与别名列冲突，系统未静默取值：\n"
@@ -1077,26 +1140,100 @@ def _reset_confirmations_for_new_file(session_id, file_version, *, at=None):
 
 
 def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
-    """新格式提取:解析 + 预检 + 统一资源投影,不进入求解。"""
-    file_version = _session_file_version(session_id, rules_path, hb_path)
+    """新格式提取:解析 + 条件执行配置 + 预检 + 统一资源投影,不进入求解。"""
     parse_result = parse_itinerary_workbook(
         hb_path,
         sheet_name=mapping["hb"]["plan"],
-        file_version=file_version,
+        file_version=None,
     )
     persons = _extract_persons_for_itinerary(
         rules_path, mapping["rules"]["data"]
     )
     rules_text = _read_rules_text(rules_path, mapping["rules"]["rules"])
+    features = mapping.get("source_features") or {}
+
+    airline_sheet = mapping["hb"].get("airlines")
+    if airline_sheet:
+        airline_path = hb_path if features.get("airline_source") == "hb" else rules_path
+        airlines = extract_airline_resources(airline_path, airline_sheet)
+    else:
+        # 没有航司标识表时只生成候选名称,廉航属性保持未知。
+        airlines = build_airline_resources(parse_result)
+    connection_sheet = mapping["hb"].get("connections")
+    if connection_sheet:
+        connection_path = (
+            hb_path if features.get("connection_source") == "hb" else rules_path
+        )
+        connections = extract_connection_resources(connection_path, connection_sheet)
+    else:
+        connections = []
+
+    has_store_city = any(
+        str((person.get("attrs") or {}).get("店铺城市") or "").strip()
+        for person in persons
+    )
+    airline_lcc_known = bool(parse_result.legs) and all(
+        isinstance(
+            next(
+                (
+                    (airline.get("attrs") or {}).get("是否廉航")
+                    for airline in airlines
+                    if str(airline.get("id")) == str(leg.airline_code)
+                ),
+                None,
+            ),
+            bool,
+        )
+        for leg in parse_result.legs
+    )
+    has_flight_batch = bool(
+        features.get("has_batch_column")
+        or parse_result.source_features.get("has_batch_column")
+    )
+    config = derive_execution_config(
+        persons,
+        rules_text=rules_text,
+        connection_count=len(connections),
+        has_store_city=has_store_city,
+        airline_lcc_known=airline_lcc_known,
+        has_flight_batch=has_flight_batch,
+    )
+    apply_person_execution_config(persons, config)
+    apply_flight_execution_config(parse_result, airlines, config)
+
+    base_version = _session_file_version(session_id, rules_path, hb_path)
+    file_version = compute_file_version(
+        rules_path, hb_path,
+        salt=f"{base_version}|{config.version}|{config.fingerprint()}",
+    )
+    rule_context = RuleContext(
+        requires_connection="国内联程" in rules_text or "联程航班" in rules_text,
+        direct_only="直航" in rules_text,
+        lcc_restriction="廉航" in rules_text,
+        nearest_port="最近" in rules_text and "店铺" in rules_text,
+        capacity_flex="机位弹性" in rules_text,
+        batch_rule="批次" in rules_text,
+        time_window="去程" in rules_text and "回程" in rules_text and "避免" in rules_text,
+        has_connection_data=bool(connections),
+        flight_batch_confirmed=config.batch_mode == "actual",
+        lcc_known=airline_lcc_known,
+        has_store_city=has_store_city,
+    )
     report = build_preflight_report(
         parse_result,
         persons,
         file_version=file_version,
         rules_text=rules_text,
+        rule_context=rule_context,
         person_sheet=mapping["rules"]["data"],
+        execution_config=config,
     )
-    airlines = build_airline_resources(parse_result)
-    resources = parse_result.resource_document(persons=persons, airlines=airlines)
+    resources = parse_result.resource_document(
+        persons=persons,
+        airlines=airlines,
+        connections=connections,
+        execution_config=config.to_dict(),
+    )
 
     # 只校验结构/引用;活跃人员映射缺失由预检门禁表达,不在此伪造默认值。
     structural = normalize_resources_document({
@@ -1106,8 +1243,8 @@ def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
             "leg": resources["resources"]["leg"],
             "flight": resources["resources"]["flight"],
             "flight_pair": resources["resources"]["flight_pair"],
-            "connection": [],
-            "airline": airlines,
+            "connection": resources["resources"]["connection"],
+            "airline": resources["resources"]["airline"],
         },
     })
 
@@ -1130,13 +1267,23 @@ def _extract_itinerary_plan_resources(session_id, rules_path, hb_path, mapping):
     s3.put_object(
         Bucket=BUCKET,
         Key=f"sessions/{session_id}/connections_llm.json",
-        Body=json.dumps({"connections": []}, ensure_ascii=False, indent=2),
+        Body=json.dumps(
+            {"connections": structural["resources"]["connection"]},
+            ensure_ascii=False,
+            indent=2,
+        ),
         ContentType="application/json",
     )
     s3.put_object(
         Bucket=BUCKET,
         Key=f"sessions/{session_id}/lcc_llm.json",
         Body=json.dumps(structural["resources"]["airline"], ensure_ascii=False, indent=2),
+        ContentType="application/json",
+    )
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/execution_config.json",
+        Body=json.dumps(config.to_dict(), ensure_ascii=False, indent=2),
         ContentType="application/json",
     )
     s3.put_object(

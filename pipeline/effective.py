@@ -17,9 +17,9 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Mapping
 
 from .preflight import evaluate_preflight
+from .execution import CAPACITY_AVAILABLE, CAPACITY_TOTAL_ONLY, ExecutionConfig
 from .resources import CABIN_NAMES, ResourceSet
 
-CAPACITY_TOTAL_ONLY = "total_only"
 COST_OPTIMIZE = "optimize"
 COST_WITHOUT_OBJECTIVE = "not_run_missing_price"
 COST_CONFIRMED_WITHOUT = "not_run_confirmed_without_cost"
@@ -42,7 +42,16 @@ class EffectiveConfig:
     time_window_basis: str | None = None
     file_version: str | None = None
     confirmation_values: Mapping[str, str] = field(default_factory=dict)
-
+    # 1224 条件执行口径
+    batch_rule_enabled: bool = False
+    batch_default: int = 1
+    lcc_default_applied: bool = False
+    household_skipped: bool = False
+    connection_skipped: bool = False
+    nearest_port_skipped: bool = False
+    transfer_time_basis: str | None = None
+    execution_config_version: str | None = None
+    capacity_flex_scope: str = "multi_airline_only"
 
 @dataclass
 class PhysicalLeg:
@@ -54,6 +63,10 @@ class PhysicalLeg:
     capacities: dict[str, int | None]
     legacy_projected: bool = False
     sources: list[dict[str, Any]] = field(default_factory=list)
+    # capacities 为求解有效容量(1224 公式下是 available_L);
+    # total_capacities 保留来源总承运人数,供冲突检查与报告。
+    total_capacities: dict[str, int | None] = field(default_factory=dict)
+    capacity_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -65,6 +78,7 @@ class EffectiveLegView:
     pair_legs: dict[str, list[str]]
     legacy: bool
     unknown_capacity: list[tuple[str, str]] = field(default_factory=list)
+    capacity_conflicts: list[dict[str, Any]] = field(default_factory=list)
 
     def physical_id_for_leg(self, leg_id: str) -> str:
         return self.leg_to_physical[leg_id]
@@ -101,6 +115,16 @@ def derive_effective_config(
     state = evaluate_preflight(report, store)
     values: dict[str, str] = {}
 
+    exec_raw = report.get("execution_config")
+    exec_config: ExecutionConfig | None = None
+    if isinstance(exec_raw, Mapping):
+        known = ExecutionConfig().to_dict()
+        exec_values = {key: exec_raw[key] for key in known if key in exec_raw}
+        rank_values = exec_values.get("rank_rule_values")
+        if isinstance(rank_values, Mapping):
+            exec_values["rank_rule_values"] = tuple(sorted(rank_values.items()))
+        exec_config = ExecutionConfig(**exec_values)
+
     capacity_basis = _confirmed_value(state, "capacity_basis_unconfirmed")
     if capacity_basis is not None:
         values["capacity_basis"] = capacity_basis
@@ -110,6 +134,8 @@ def derive_effective_config(
     ):
         # 报告存在但未确认:不能猜公式。Solver 门禁会阻断,这里保留 None 供诊断。
         capacity_basis = None
+    elif exec_config is not None:
+        capacity_basis = exec_config.capacity_formula
     else:
         # 旧格式/无容量口径问题的报告默认 total_only。
         capacity_basis = CAPACITY_TOTAL_ONLY
@@ -164,6 +190,19 @@ def derive_effective_config(
     if direct_only is not None:
         values["direct_only"] = direct_only
 
+    transfer_values = [
+        str((issue.get("confirmation") or {}).get("value"))
+        for issue in state.get("issues", [])
+        if issue.get("code") == "transfer_time_mismatch"
+        and issue.get("confirmation_status") == "confirmed"
+    ]
+    transfer_basis = None
+    if transfer_values and all(
+        value == "use_annotated_transfer_time" for value in transfer_values
+    ):
+        transfer_basis = "use_annotated_transfer_time"
+        values["transfer_time_mismatch"] = transfer_basis
+
     return EffectiveConfig(
         capacity_basis=capacity_basis,
         cost_mode=cost_mode,
@@ -173,6 +212,32 @@ def derive_effective_config(
         time_window_basis=time_basis,
         file_version=str(report.get("file_version")) if report.get("file_version") is not None else None,
         confirmation_values=values,
+        batch_rule_enabled=bool(
+            exec_config is not None
+            and exec_config.data_presence.get("requires_batch")
+        ),
+        batch_default=exec_config.batch_default if exec_config is not None else 1,
+        lcc_default_applied=bool(
+            exec_config is not None and exec_config.lcc_mode == "default_non_lcc"
+        ),
+        household_skipped=bool(
+            exec_config is not None
+            and exec_config.household_mode == "skip_missing_data"
+        ),
+        connection_skipped=bool(
+            exec_config is not None
+            and exec_config.connection_mode == "skip_missing_data"
+        ),
+        nearest_port_skipped=bool(
+            exec_config is not None
+            and exec_config.nearest_port_mode == "skip_missing_data"
+        ),
+        transfer_time_basis=transfer_basis,
+        execution_config_version=exec_config.version if exec_config is not None else None,
+        capacity_flex_scope=(
+            flex_scope
+            or (exec_config.capacity_flex_scope if exec_config is not None else "multi_airline_only")
+        ),
     )
 
 
@@ -207,6 +272,80 @@ def _dedupe(values: list[str]) -> list[str]:
     return result
 
 
+def _pair_capacity_value(
+    pair: Any,
+    field_names: tuple[str, ...],
+    cabin: str,
+) -> tuple[int, bool]:
+    """读取 Pair 方案级已预订/追加;空白按 0 并返回 blank 标记。"""
+    attrs = pair.attrs if hasattr(pair, "attrs") else pair
+    values = None
+    for name in field_names:
+        candidate = attrs.get(name)
+        if isinstance(candidate, Mapping):
+            values = candidate
+            break
+    if values is None or cabin not in values or values.get(cabin) is None:
+        return 0, True
+    value = values.get(cabin)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0, True
+    return int(value), False
+
+
+def _apply_available_capacity_formula(
+    physical_legs: list[PhysicalLeg],
+    pairs: list[Any],
+    pair_legs: Mapping[str, list[str]],
+) -> None:
+    """1224 客户容量公式:共享物理航段按 Pair 保守非加总。
+
+    available_raw_{P,L} = total_L - reserved_P + extra_P
+    available_L = min over P using L of max(0, available_raw_{P,L})
+    """
+    pair_by_id = {pair.id: pair for pair in pairs}
+    for physical in physical_legs:
+        for cabin in CABIN_NAMES:
+            total = physical.total_capacities.get(cabin)
+            if total is None:
+                physical.capacities[cabin] = None
+                continue
+            pair_entries: list[dict[str, Any]] = []
+            for pair_id, physical_ids in pair_legs.items():
+                if physical.id not in physical_ids:
+                    continue
+                pair = pair_by_id.get(pair_id)
+                reserved, reserved_blank = _pair_capacity_value(
+                    pair, ("已预订团位", "已预订团位数量"), cabin
+                )
+                extra, extra_blank = _pair_capacity_value(
+                    pair, ("计划追加机位", "计划追加机位数量"), cabin
+                )
+                available_raw = total - reserved + extra
+                pair_entries.append({
+                    "pair_id": pair_id,
+                    "reserved": reserved,
+                    "reserved_blank": reserved_blank,
+                    "extra": extra,
+                    "extra_blank": extra_blank,
+                    "available_raw": available_raw,
+                })
+            if pair_entries:
+                available = min(
+                    max(0, entry["available_raw"]) for entry in pair_entries
+                )
+            else:
+                available = max(0, total)
+            physical.capacities[cabin] = available
+            physical.capacity_evidence[cabin] = {
+                "formula": "min(max(0, total - reserved + extra))",
+                "total": total,
+                "pairs": pair_entries,
+                "available": available,
+                "blank_reserved_or_extra_as_zero": True,
+            }
+
+
 def build_effective_leg_view(
     resources: ResourceSet,
     config: EffectiveConfig | None = None,
@@ -220,22 +359,25 @@ def build_effective_leg_view(
     physical_legs: list[PhysicalLeg] = []
     leg_to_physical: dict[str, str] = {}
     legacy = not has_itinerary
+    capacity_conflicts: list[dict[str, Any]] = []
 
     if legacy:
         for flight in resources.flights:
             attrs = dict(flight.attrs)
             attrs.setdefault("航班号", flight.id)
+            legacy_capacities = _cabin_values(attrs, legacy=True)
             physical = PhysicalLeg(
                 id=flight.id,
                 source_leg_ids=[flight.id],
                 attrs=attrs,
-                capacities=_cabin_values(attrs, legacy=True),
+                capacities=legacy_capacities,
                 legacy_projected=True,
                 sources=[{
                     "leg_id": flight.id,
                     "来源工作表": attrs.get("来源工作表"),
                     "来源行": attrs.get("来源行"),
                 }],
+                total_capacities=dict(legacy_capacities),
             )
             physical_legs.append(physical)
             leg_to_physical[flight.id] = flight.id
@@ -266,18 +408,30 @@ def build_effective_leg_view(
                     }
                     for source in source_legs
                 ]
-            capacities = {
-                cabin: _cabin_values(first.attrs, legacy=False)[cabin]
-                for cabin in CABIN_NAMES
-            }
+            capacities: dict[str, int | None] = {}
+            total_capacities: dict[str, int | None] = {}
             for cabin in CABIN_NAMES:
                 values = {
                     _cabin_values(source.attrs, legacy=False)[cabin]
                     for source in source_legs
                 }
-                if len(values) > 1:
-                    # 归并来源属性不一致,不允许猜一个容量。
+                non_null = {value for value in values if value is not None}
+                total_capacities[cabin] = min(non_null) if non_null else None
+                if len(non_null) > 1:
+                    # 归并来源属性不一致:total_only 保持未知阻断;
+                    # 客户容量公式下由下方冲突检查显式阻断,不静默取最小值。
                     capacities[cabin] = None
+                    capacity_conflicts.append({
+                        "physical_key": key,
+                        "flight_no": first.attrs.get("航班号"),
+                        "cabin": cabin,
+                        "values": sorted(non_null),
+                        "source_rows": [
+                            source.attrs.get("来源行") for source in source_legs
+                        ],
+                    })
+                else:
+                    capacities[cabin] = total_capacities[cabin]
             physical = PhysicalLeg(
                 id=str(attrs.get("共享航段ID") or first.id)
                 if not key.startswith("MERGED:") else key,
@@ -294,6 +448,7 @@ def build_effective_leg_view(
                     }
                     for source in source_legs
                 ],
+                total_capacities=total_capacities,
             )
             physical_legs.append(physical)
             for source_id in source_ids:
@@ -325,6 +480,15 @@ def build_effective_leg_view(
         )
         pair_legs[pair.id] = _dedupe(combined)
 
+    if config.capacity_basis == CAPACITY_AVAILABLE:
+        _apply_available_capacity_formula(
+            physical_legs, resources.flight_pairs, pair_legs
+        )
+    elif config.capacity_basis != CAPACITY_TOTAL_ONLY:
+        raise EffectiveConfigError(
+            f"容量公式未启用或未确认:{config.capacity_basis};禁止猜测口径"
+        )
+
     referenced = {
         physical_id
         for pair in resources.flight_pairs
@@ -346,6 +510,7 @@ def build_effective_leg_view(
         pair_legs=pair_legs,
         legacy=legacy,
         unknown_capacity=unknown_capacity,
+        capacity_conflicts=capacity_conflicts,
     )
 
 

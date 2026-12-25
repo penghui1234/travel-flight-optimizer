@@ -73,6 +73,10 @@ class Leg:
     physical_key: str = ""
     shared_leg_id: str | None = None
     shared_candidate_key: str | None = None
+    batch: int | None = None
+    batch_source: str = ""
+    is_lcc: bool | None = None
+    lcc_source: str = ""
 
     def to_resource(self) -> dict[str, Any]:
         attrs = {
@@ -97,7 +101,10 @@ class Leg:
             "转机时间": _text_or_none(self.transfer_time_raw),
             "航司": self.airline_code,
             "航空公司": "\n".join(self.airline_names) or None,
-            "是否廉航": None,  # 新格式无航司标识表,不得默认 False
+            "是否廉航": self.is_lcc,
+            "廉航来源": self.lcc_source or None,
+            "批次": self.batch,
+            "批次来源": self.batch_source or None,
             "总机位": dict(self.capacities),
             "口岸": self.port,
             "方案序号": self.plan_index,
@@ -131,6 +138,8 @@ class Itinerary:
     price_totals: dict[str, float] | None
     price_complete: bool
     source_rows: list[int]
+    batch: int | None = None
+    batch_source: str = ""
 
     def to_resource(self) -> dict[str, Any]:
         attrs = {
@@ -151,6 +160,8 @@ class Itinerary:
             "总耗时分钟": self.total_minutes,
             "航司集合": list(self.airline_codes),
             "是否含廉航": self.contains_lcc,
+            "批次": self.batch,
+            "批次来源": self.batch_source or None,
             "价格完整": self.price_complete,
             "分航段机位": self.capacities_by_leg,
             "来源行": list(self.source_rows),
@@ -174,6 +185,7 @@ class Pair:
     extra: dict[str, int | None]
     remark: str | None
     source_rows: list[int]
+    batch: int | None = None
 
     def to_resource(self) -> dict[str, Any]:
         return {
@@ -183,6 +195,7 @@ class Pair:
                 "return": self.return_id,
                 "口岸": self.port,
                 "方案序号": self.index,
+                "批次": self.batch,
                 "航空公司": "\n".join(self.airline_names) or None,
                 "已预订团位": dict(self.reserved),
                 "计划追加机位": dict(self.extra),
@@ -204,6 +217,7 @@ class ItineraryParseResult:
     skipped_rows: list[int] = field(default_factory=list)
     shared_groups: list[dict[str, Any]] = field(default_factory=list)
     terminal_conflicts: list[dict[str, Any]] = field(default_factory=list)
+    source_features: dict[str, Any] = field(default_factory=dict)
 
     def manifest(self) -> dict[str, Any]:
         pairs = []
@@ -237,19 +251,24 @@ class ItineraryParseResult:
         *,
         persons: list[dict[str, Any]] | None = None,
         airlines: list[dict[str, Any]] | None = None,
+        connections: list[dict[str, Any]] | None = None,
+        execution_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """投影为 resources.json 结构;不在这里做活跃人员语义校验。"""
-        return {
+        document = {
             "version": 2,
             "resources": {
                 "person": persons or [],
                 "leg": [leg.to_resource() for leg in self.legs],
                 "flight": [item.to_resource() for item in self.itineraries],
                 "flight_pair": [pair.to_resource() for pair in self.pairs],
-                "connection": [],
+                "connection": connections or [],
                 "airline": airlines or [],
             },
         }
+        if execution_config is not None:
+            document["execution_config"] = execution_config
+        return document
 
 
 class ItineraryParseError(ValueError):
@@ -463,6 +482,7 @@ _HEADER_TO_KEY = {
     "转机时间": "transfer",
     "飞行周期": "cycle",
     "机型": "aircraft",
+    "批次": "batch",
     "备注": "remark",
 }
 _PARENT_TO_PREFIX = {
@@ -490,6 +510,9 @@ def _resolve_columns(sheet) -> dict[str, int]:
                 columns[f"{_PARENT_TO_PREFIX[top_text]}_{_SUBHEADER_TO_CABIN[sub_text]}"] = col
         elif parent in _PARENT_TO_PREFIX and sub_text in _SUBHEADER_TO_CABIN:
             columns[f"{_PARENT_TO_PREFIX[parent]}_{_SUBHEADER_TO_CABIN[sub_text]}"] = col
+    # 批次列是可选的:有列按实际值,无列由执行配置默认 1。
+    if "batch" not in columns:
+        columns["batch"] = None
     return columns
 
 # 航班号前缀到航司名称的候选表。仅用于与方案航空公司名单交叉核对;
@@ -712,6 +735,11 @@ def parse_itinerary_workbook(
         current_remark: str | None = None
         current_reserved = {cabin: None for cabin in _CABINS}
         current_extra = {cabin: None for cabin in _CABINS}
+        has_batch_column = columns.get("batch") is not None
+        current_batch: int | None = 1 if not has_batch_column else None
+        current_batch_source = (
+            "默认批次 1(源表无批次列)" if not has_batch_column else "批次列"
+        )
 
         for row in range(3, sheet.max_row + 1):
             actual_index = sheet.cell(row, columns["index"]).value
@@ -723,6 +751,16 @@ def parse_itinerary_workbook(
                     _value(sheet, merged, row, columns["airlines"])
                 )
                 current_remark = _text_or_none(_value(sheet, merged, row, columns["remark"]))
+                if has_batch_column:
+                    parsed_batch = _int_or_none(
+                        _value(sheet, merged, row, columns["batch"])
+                    )
+                    if parsed_batch is not None:
+                        current_batch = parsed_batch
+                        current_batch_source = "批次列"
+                    else:
+                        current_batch = 1
+                        current_batch_source = "默认批次 1(批次列空白)"
                 current_reserved = {
                     cabin: _int_or_none(_value(sheet, merged, row, columns[f"reserved_{cabin}"]))
                     for cabin in _CABINS
@@ -763,7 +801,8 @@ def parse_itinerary_workbook(
             raw = {
                 key: _json_safe(_value(sheet, merged, row, col))
                 for key, col in columns.items()
-                if key not in {"index", "airlines", "remark", "reserved_F", "reserved_C",
+                if col is not None
+                and key not in {"index", "airlines", "remark", "reserved_F", "reserved_C",
                                "reserved_Y", "extra_F", "extra_C", "extra_Y"}
             }
             airline_code = re.match(r"^([A-Za-z]{2})", flight_no)
@@ -790,6 +829,8 @@ def parse_itinerary_workbook(
                 plan_index=current_index,
                 source=SourceRef(sheet_name, row, "航班号"),
                 raw=raw,
+                batch=current_batch,
+                batch_source=current_batch_source,
             )
             if any(value is None for value in capacities.values()):
                 issues.append({
@@ -865,6 +906,7 @@ def parse_itinerary_workbook(
                     _value(sheet, merged, members[0].source.row, columns["remark"])
                 ),
                 source_rows=[leg.source.row for leg in members],
+                batch=members[0].batch,
             ))
 
         shared_groups, terminal_conflicts = _assign_physical_identity(legs, sheet_name)
@@ -883,6 +925,10 @@ def parse_itinerary_workbook(
             skipped_rows=skipped_rows,
             shared_groups=shared_groups,
             terminal_conflicts=terminal_conflicts,
+            source_features={
+                "has_batch_column": has_batch_column,
+                "batch_default": None if has_batch_column else 1,
+            },
         )
         validate_itinerary_references(result)
         return result
@@ -921,6 +967,8 @@ def _build_itinerary(
         price_totals=None,  # 新文件无票价/税费,不得按 0 计
         price_complete=False,
         source_rows=[leg.source.row for leg in legs],
+        batch=first.batch,
+        batch_source=first.batch_source,
     )
 
 

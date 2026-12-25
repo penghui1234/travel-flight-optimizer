@@ -49,6 +49,7 @@ def _evaluate_rule(
     usage: dict[tuple[str, str], int],
     connections: list[dict[str, Any]],
     view: EffectiveLegView | None = None,
+    effective_config: EffectiveConfig | None = None,
 ) -> bool | None:
     """Evaluate only semantics implemented by the compiler; None means unknown."""
     attrs = person_attrs.get(assignment.person_id, {})
@@ -138,15 +139,25 @@ def _evaluate_rule(
         return True
 
     if ctype == ConstraintType.POOL_CAPACITY_WITH_TOLERANCE:
+        customer_formula = bool(
+            effective_config is not None
+            and effective_config.capacity_basis == "total_minus_reserved_plus_extra"
+        )
         out_port = _normalise_port(outbound.get("口岸", ""))
-        batch = outbound.get("批次", 0)
+        default_batch = (
+            effective_config.batch_default
+            if customer_formula and effective_config is not None else 0
+        )
+        batch = outbound.get("批次", default_batch)
+        if batch is None:
+            batch = default_batch
         pool_physical: list[str] = []
         for fid, fattrs in flight_attrs.items():
             if fattrs.get("方向") != "去程":
                 continue
             if _normalise_port(fattrs.get("口岸", "")) != out_port:
                 continue
-            if fattrs.get("批次", 0) != batch:
+            if fattrs.get("批次", default_batch) != batch:
                 continue
             if view is not None:
                 for physical_id in view.flight_legs.get(fid, []):
@@ -170,6 +181,20 @@ def _evaluate_rule(
         tolerance = params.get("tolerance", 10)
         if not isinstance(tolerance, (int, float)):
             return None
+        if customer_formula and view is not None:
+            airlines = {
+                str(view.by_id[pid].attrs.get("航司") or "").strip()
+                for pid in pool_physical
+            }
+            airlines.discard("")
+            scope = (
+                effective_config.capacity_flex_scope
+                if effective_config is not None else "multi_airline_only"
+            )
+            tolerance = (
+                tolerance
+                if scope == "all_same_port_batch" or len(airlines) >= 2 else 0
+            )
         used = sum(usage.get((physical_id, assignment.cabin), 0) for physical_id in pool_physical)
         return used <= total_capacity + tolerance
 
@@ -361,6 +386,7 @@ def build_rule_evidence(
             verdict = _evaluate_rule(
                 assignment, constraint, person_attrs, flight_attrs, pair_attrs,
                 assignments_by_person, usage, connection_attrs, view=view,
+                effective_config=effective_config,
             )
             if verdict is True:
                 matched.append(_rule_ref(constraint))

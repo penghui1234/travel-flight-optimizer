@@ -402,7 +402,7 @@ def solve_from_session(session_dir: str | Path) -> dict:
     effective_config = None
     report_path = session_dir / "preflight_report.json"
     if report_path.exists():
-        from .preflight import assert_can_solve, new_confirmation_store
+        from .preflight import assert_gate_open, new_confirmation_store
 
         report = json.loads(report_path.read_text(encoding="utf-8"))
         confirmations_path = session_dir / "preflight_confirmations.json"
@@ -410,7 +410,7 @@ def solve_from_session(session_dir: str | Path) -> dict:
             store = json.loads(confirmations_path.read_text(encoding="utf-8"))
         else:
             store = new_confirmation_store(report.get("file_version", ""))
-        assert_can_solve(report, store)
+        assert_gate_open(report, store)
         effective_config = derive_effective_config(report, store)
         if effective_config.cost_mode == COST_UNRESOLVED:
             raise ValueError(effective_config.cost_reason or "缺价模式未确认,禁止求解")

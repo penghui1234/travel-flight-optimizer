@@ -211,6 +211,26 @@ def _preflight_gate_message(state):
     return "预检未通过，不能继续：" + "；".join(reasons)
 
 
+def _execution_config_for_session(sid):
+    """读取服务端生成的条件执行配置;不信任客户端自带的跳过声明。"""
+    config = _load_s3_json(f"sessions/{sid}/execution_config.json")
+    return config if isinstance(config, dict) else None
+
+
+def _person_required_fields_for_session(sid):
+    config = _execution_config_for_session(sid) or {}
+    if config.get("household_mode") == "skip_missing_data":
+        return ("可乘坐舱位", "属地城市", "城市群", "身份")
+    return None
+
+
+def _attach_execution_config(sid, document):
+    config = _execution_config_for_session(sid)
+    if config is not None:
+        document["execution_config"] = config
+    return document
+
+
 def _append_preflight_audit(sid, event):
     """确认/失效审计写入会话产物 preflight_audit.json。"""
     log = _load_s3_json(f"sessions/{sid}/preflight_audit.json")
@@ -1121,7 +1141,11 @@ def review_resources(sid):
                                    active_page="task")
 
         try:
-            parsed = normalize_resources_document(parsed)
+            parsed = normalize_resources_document(
+                parsed,
+                person_required_fields=_person_required_fields_for_session(sid),
+            )
+            parsed = _attach_execution_config(sid, parsed)
         except ResourceValidationError as e:
             flash(f"资源校验失败：{e}", "error")
             return render_template("review_resources.html",
@@ -1691,7 +1715,11 @@ def api_review_resources(sid):
     if not isinstance(parsed, dict):
         return jsonify({"error": "资源数据必须是 JSON 对象"}), 400
     try:
-        parsed = normalize_resources_document(parsed)
+        parsed = normalize_resources_document(
+            parsed,
+            person_required_fields=_person_required_fields_for_session(sid),
+        )
+        parsed = _attach_execution_config(sid, parsed)
     except ResourceValidationError as exc:
         return jsonify({"error": f"资源校验失败：{exc}"}), 400
 

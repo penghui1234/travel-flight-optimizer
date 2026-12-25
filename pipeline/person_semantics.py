@@ -22,6 +22,10 @@ PERSON_FIELD_ALIASES = {
     "可乘坐舱位": ("可乘坐舱位", "国际舱位选择"),
 }
 
+# 户籍/分组字段只在真实存在且非空时恢复;缺失时由执行配置显式跳过,
+# 不能在这里把人员 ID 截成户籍号,也不能留空串进入分组逻辑。
+HOUSEHOLD_FIELD_ALIASES = ("户籍号", "分组ID", "户籍编号", "家庭ID")
+
 # 组合舱位直接映射为允许集合(不是业务猜测,来自客户文件字段语义)。
 COMBINED_CABIN_SETS = {
     "商务舱降至经济舱": ("C", "Y"),
@@ -61,6 +65,16 @@ def _clean(value: Any) -> str | None:
     if not text or text.lower() in {"nan", "none", "null", "nat", "<na>"}:
         return None
     return text
+
+
+def _first_present(row: Mapping[str, Any], names: tuple[str, ...]) -> tuple[str | None, str | None]:
+    """返回第一个非空真实字段值及其来源列;不根据人员 ID 推断。"""
+    for name in names:
+        if name in row:
+            cleaned = _clean(row.get(name))
+            if cleaned is not None:
+                return cleaned, name
+    return None, None
 
 
 def resolve_person_field(
@@ -166,6 +180,7 @@ def person_attrs_from_row(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[
     conflicts.extend(found)
     cabin, cabin_source, found = resolve_person_field(row, "可乘坐舱位")
     conflicts.extend(found)
+    household, household_source = _first_present(row, HOUSEHOLD_FIELD_ALIASES)
     attrs = {
         "人员ID": _clean(row.get("出席人姓名")),
         "姓名": _clean(row.get("出席人姓名")),
@@ -185,8 +200,10 @@ def person_attrs_from_row(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[
         "可乘坐舱位来源列": cabin_source,
         "规定抵达日": _clean(row.get("规定抵达日期")),
         "规定离开日": _clean(row.get("规定离开日期")),
-        # 新格式人员 ID 是 XS0001 形式,不能截取数字前缀当户籍号。
-        "户籍号": None,
+        # 只有真实户籍/分组列才保留值;缺失时由执行配置显式跳过,
+        # 求解侧使用每人员唯一技术分组,不截取人员 ID、不留空串给分组逻辑。
+        "户籍号": household,
+        "户籍来源列": household_source,
     }
     if cabin:
         allowed = allowed_cabin_set(cabin)

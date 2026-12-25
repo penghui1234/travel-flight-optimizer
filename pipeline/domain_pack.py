@@ -90,7 +90,7 @@ class DomainPack:
     # 资源 schema(领域特异的具体化)
     resource_keys: tuple[str, ...]
     normalize_item: Callable[[str, Any, int], dict[str, Any]]
-    validate_document: Callable[[dict[str, list[dict[str, Any]]]], None]
+    validate_document: Callable[..., None]
     # 字段字典
     field_dictionary: dict[str, FieldInfo]
     populations: tuple[str, ...]

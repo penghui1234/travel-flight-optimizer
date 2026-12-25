@@ -78,10 +78,10 @@ def _assert_preflight_allows_solve(session_id, tmpdir):
         )
 
     config = derive_effective_config(report, store)
-    if config.capacity_basis != "total_only":
+    if config.capacity_basis not in {"total_only", "total_minus_reserved_plus_extra"}:
         raise ValueError(
             f"容量公式未启用或未确认:{config.capacity_basis};"
-            "阶段二只支持 total_only"
+            "只支持 total_only 或客户确认的 total_minus_reserved_plus_extra"
         )
     if config.cost_mode == COST_UNRESOLVED:
         raise ValueError(config.cost_reason or "缺价模式未确认,禁止求解")
