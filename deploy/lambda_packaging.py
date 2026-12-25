@@ -24,6 +24,8 @@ def mcp_lambda_extra_files() -> list[Path]:
         ROOT / "pipeline" / "resource_schema.py",
         ROOT / "pipeline" / "itinerary.py",
         ROOT / "pipeline" / "person_semantics.py",
+        ROOT / "pipeline" / "person_extraction.py",
+        ROOT / "pipeline" / "execution.py",
         ROOT / "pipeline" / "preflight.py",
         ROOT / "pipeline" / "domain_pack.py",
         *spec_files,

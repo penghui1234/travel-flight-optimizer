@@ -55,8 +55,14 @@ class Unit:
 
 
 def load_resources(path: Path) -> ResourceSet:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    execution = raw.get("execution_config") or {}
+    person_required_fields = None
+    if execution.get("household_mode") == "skip_missing_data":
+        # 条件执行配置只放宽新格式缺户籍这一项,其余活跃人员字段仍严格校验。
+        person_required_fields = ("可乘坐舱位", "属地城市", "城市群", "身份")
     data = normalize_resources_document(
-        json.loads(path.read_text(encoding="utf-8"))
+        raw, person_required_fields=person_required_fields
     )
     rs = ResourceSet()
     for r in data["resources"].get("person", []):
@@ -85,7 +91,12 @@ def load_resources(path: Path) -> ResourceSet:
     return rs
 
 
-def save_resources(rs: ResourceSet, path: Path) -> None:
+def save_resources(
+    rs: ResourceSet,
+    path: Path,
+    *,
+    execution_config: dict[str, Any] | None = None,
+) -> None:
     def to_list(items):
         return [{"id": r.id, "attrs": r.attrs} for r in items]
 
@@ -101,6 +112,8 @@ def save_resources(rs: ResourceSet, path: Path) -> None:
     }
     if rs.legs:
         data["resources"]["leg"] = to_list(rs.legs)
+    if execution_config is not None:
+        data["execution_config"] = execution_config
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -112,9 +125,13 @@ DEFAULT_CABIN_MAPPING = _get_active_pack().cabin_mapping
 
 
 def allowed_cabins(person: Resource, mapping: dict[str, list[str]] | None = None) -> list[str]:
-    """Return actual cabins allowed by the person's requested cabin."""
+    """Return actual cabins allowed by the person's requested cabin.
+
+    组合舱位是客户文件字段语义,允许集合优先于任何外部 mapping;
+    否则会出现"头等舱降至商务舱"被 mapping 查不到或落到 Y 的问题。
+    """
     requested = person.attrs.get("可乘坐舱位")
-    if mapping is None and requested in COMBINED_CABIN_SETS:
+    if requested in COMBINED_CABIN_SETS:
         allowed = COMBINED_CABIN_SETS[requested]
         return [cabin for cabin in CABIN_NAMES if cabin in allowed]
     mapping = mapping or DEFAULT_CABIN_MAPPING
@@ -147,7 +164,13 @@ def build_units(persons: list[Resource]) -> list[Unit]:
     group_key = _get_active_pack().unit_group_key
     groups: dict[str, list[Resource]] = {}
     for p in persons:
-        key = p.attrs.get(group_key, p.id)
+        raw_key = p.attrs.get(group_key)
+        # 真实户籍/分组存在时按它聚合;缺失或空值时每人员一个技术分组。
+        # 不能让所有 None/空串落入同一个分组,也不伪造人员户籍字段。
+        if raw_key is None or not str(raw_key).strip():
+            key = p.id if group_key not in p.attrs else f"TECH-{p.id}"
+        else:
+            key = str(raw_key)
         groups.setdefault(key, []).append(p)
 
     units = []

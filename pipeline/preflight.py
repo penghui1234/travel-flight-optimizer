@@ -12,13 +12,17 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from .itinerary import ItineraryParseResult
 from .person_semantics import allowed_cabin_set
+from .execution import (
+    CAPACITY_AVAILABLE,
+    ExecutionConfig,
+)
 
 SEVERITY_BLOCKING = "blocking"
 SEVERITY_WARNING = "warning"
@@ -157,6 +161,37 @@ def _person_attrs(person: Mapping[str, Any]) -> Mapping[str, Any]:
     return attrs if isinstance(attrs, Mapping) else person
 
 
+def _execution_config(value: ExecutionConfig | Mapping[str, Any] | None) -> ExecutionConfig | None:
+    if value is None or isinstance(value, ExecutionConfig):
+        return value
+    if not isinstance(value, Mapping):
+        return None
+    known = ExecutionConfig()
+    values = {key: value[key] for key in known.to_dict() if key in value}
+    rank_values = values.get("rank_rule_values")
+    if isinstance(rank_values, Mapping):
+        values["rank_rule_values"] = tuple(sorted(rank_values.items()))
+    return ExecutionConfig(**values)
+
+
+def _boundary_dates(parse_result: ItineraryParseResult) -> dict[str, list[date]]:
+    """日期门禁只看去程最终目的地抵达与回程目的地始发。
+
+    中间航段服务日可能落在人员窗口外(如跨日/返程次日抵达),只作证据。
+    """
+    outbound_arrivals: list[date] = []
+    return_departures: list[date] = []
+    for itinerary in parse_result.itineraries:
+        if itinerary.direction == "去程":
+            outbound_arrivals.append(itinerary.final_arrival.date())
+        elif itinerary.direction == "回程":
+            return_departures.append(itinerary.first_departure.date())
+    return {
+        "outbound_final_arrival": outbound_arrivals,
+        "return_origin_departure": return_departures,
+    }
+
+
 def active_persons(persons: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [
         person for person in persons
@@ -174,9 +209,22 @@ def build_preflight_report(
     rule_context: RuleContext | None = None,
     person_sheet: str = "数据源",
     generated_at: str | None = None,
+    execution_config: ExecutionConfig | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """生成结构 + 语义预检报告。"""
     context = rule_context or analyze_rules(rules_text)
+    config = _execution_config(execution_config)
+    if config is not None and rule_context is None:
+        # 配置中的数据存在性必须同时驱动预检,避免调用方遗漏 RuleContext。
+        context = replace(
+            context,
+            has_connection_data=bool(
+                config.data_presence.get("connection_count", 0)
+            ),
+            has_store_city=bool(config.data_presence.get("has_store_city")),
+            lcc_known=bool(config.data_presence.get("airline_lcc_known")),
+            flight_batch_confirmed=config.batch_mode == "actual",
+        )
     issues: list[dict[str, Any]] = [
         copy.deepcopy(issue) for issue in parse_result.issues
     ]
@@ -225,7 +273,18 @@ def build_preflight_report(
         flight_min, flight_max = min(flight_dates), max(flight_dates)
         person_min = min(start for start, _ in person_windows)
         person_max = max(end for _, end in person_windows)
-        if flight_min < person_min or flight_max > person_max:
+        boundaries = _boundary_dates(parse_result)
+        outbound_arrivals = boundaries["outbound_final_arrival"]
+        return_departures = boundaries["return_origin_departure"]
+        outbound_bad = [
+            value for value in outbound_arrivals
+            if value < person_min or value > person_max
+        ]
+        return_bad = [
+            value for value in return_departures
+            if value < person_min or value > person_max
+        ]
+        if outbound_bad or return_bad:
             issues.append(_issue(
                 SEVERITY_BLOCKING,
                 "flight_date_outside_person_window",
@@ -242,16 +301,35 @@ def build_preflight_report(
                 ],
                 len(active),
                 (
-                    f"航班日期 {flight_min.isoformat()}～{flight_max.isoformat()} "
-                    f"不在人员要求窗口 {person_min.isoformat()}～{person_max.isoformat()} 内"
+                    "行程边界日期超出人员要求窗口 "
+                    f"{person_min.isoformat()}～{person_max.isoformat()}: "
+                    f"去程最终抵达 {sorted({d.isoformat() for d in outbound_arrivals})}, "
+                    f"回程始发 {sorted({d.isoformat() for d in return_departures})}"
                 ),
                 "确认修正航班日期、人员日期或采用其他明确日期口径",
                 file_version=file_version,
                 confirmable=True,
                 options=["correct_flight_dates", "correct_person_dates", "other"],
                 evidence={
+                    # 保留全部服务日作证据,门禁只使用下面的行程边界日期。
                     "flight_dates": [flight_min.isoformat(), flight_max.isoformat()],
                     "person_window": [person_min.isoformat(), person_max.isoformat()],
+                    "boundary_dates": {
+                        "outbound_final_arrival": sorted(
+                            {d.isoformat() for d in outbound_arrivals}
+                        ),
+                        "return_origin_departure": sorted(
+                            {d.isoformat() for d in return_departures}
+                        ),
+                    },
+                    "out_of_window": {
+                        "outbound_final_arrival": sorted(
+                            {d.isoformat() for d in outbound_bad}
+                        ),
+                        "return_origin_departure": sorted(
+                            {d.isoformat() for d in return_bad}
+                        ),
+                    },
                 },
             ))
 
@@ -262,30 +340,84 @@ def build_preflight_report(
             if not str(_person_attrs(person).get("户籍号") or "").strip()
         ]
         if missing_household:
-            issues.append(_issue(
-                SEVERITY_BLOCKING,
-                "person_household_mapping_missing",
-                [{"sheet": person_sheet, "field": "出席人姓名/户籍号"}],
-                len(missing_household),
-                "活跃人员缺少户籍/分组映射;人员 ID 不能截取数字前缀或默认一人一户",
-                "提供人员 ID → 户籍/分组 ID 映射,或明确确认分组口径",
-                file_version=file_version,
-                requires_data=True,
-            ))
+            if config is not None and config.household_mode == "skip_missing_data":
+                issues.append(_issue(
+                    SEVERITY_INFO,
+                    "person_household_skipped",
+                    [{"sheet": person_sheet, "field": "出席人姓名/户籍号"}],
+                    len(missing_household),
+                    "无户籍/分组数据,按客户确认跳过同一户籍必须同一航班;求解使用每人员唯一技术分组",
+                    config.recovery_conditions.get(
+                        "household", "补充户籍号/分组ID列后恢复执行"
+                    ),
+                    file_version=file_version,
+                    evidence={
+                        "reason": config.skip_reasons.get("household"),
+                        "recovery": config.recovery_conditions.get("household"),
+                        "technical_group": "每人员唯一技术分组键",
+                        "affected_active_persons": len(missing_household),
+                    },
+                ))
+            else:
+                issues.append(_issue(
+                    SEVERITY_BLOCKING,
+                    "person_household_mapping_missing",
+                    [{"sheet": person_sheet, "field": "出席人姓名/户籍号"}],
+                    len(missing_household),
+                    "活跃人员缺少户籍/分组映射;人员 ID 不能截取数字前缀或默认一人一户",
+                    "提供人员 ID → 户籍/分组 ID 映射,或明确确认分组口径",
+                    file_version=file_version,
+                    requires_data=True,
+                ))
         missing_identity = [
             person for person in active
             if _person_attrs(person).get("身份") not in {"ABO", "员工"}
         ]
         if missing_identity:
+            if config is not None and config.identity_mode == "default_abo":
+                issues.append(_issue(
+                    SEVERITY_INFO,
+                    "person_identity_defaulted",
+                    [{"sheet": person_sheet, "field": "身份/性质"}],
+                    len(missing_identity),
+                    "身份列为空,按客户确认默认 ABO;性质未直接等同身份",
+                    config.recovery_conditions.get(
+                        "identity", "补充身份列后使用实际 ABO/员工值"
+                    ),
+                    file_version=file_version,
+                    evidence={
+                        "default": "ABO",
+                        "reason": config.skip_reasons.get("identity"),
+                        "recovery": config.recovery_conditions.get("identity"),
+                    },
+                ))
+            else:
+                issues.append(_issue(
+                    SEVERITY_BLOCKING,
+                    "person_identity_mapping_missing",
+                    [{"sheet": person_sheet, "field": "身份/性质"}],
+                    len(missing_identity),
+                    "活跃人员身份为空或未映射为 ABO/员工;性质不能直接等同身份",
+                    "提供 性质 → ABO/员工 映射或补充身份列",
+                    file_version=file_version,
+                    requires_data=True,
+                ))
+        elif config is not None and config.identity_mode == "default_abo":
             issues.append(_issue(
-                SEVERITY_BLOCKING,
-                "person_identity_mapping_missing",
+                SEVERITY_INFO,
+                "person_identity_defaulted",
                 [{"sheet": person_sheet, "field": "身份/性质"}],
-                len(missing_identity),
-                "活跃人员身份为空或未映射为 ABO/员工;性质不能直接等同身份",
-                "提供 性质 → ABO/员工 映射或补充身份列",
+                len(active),
+                "身份列为空,按客户确认默认 ABO;性质未直接等同身份",
+                config.recovery_conditions.get(
+                    "identity", "补充身份列后使用实际 ABO/员工值"
+                ),
                 file_version=file_version,
-                requires_data=True,
+                evidence={
+                    "default": "ABO",
+                    "reason": config.skip_reasons.get("identity"),
+                    "recovery": config.recovery_conditions.get("identity"),
+                },
             ))
         missing_rank = []
         for person in active:
@@ -294,16 +426,54 @@ def build_preflight_report(
             if rank not in {"VIP1", "VIP2", "VIP3", "VIP4", "VIP5"}:
                 missing_rank.append(person)
         if missing_rank:
-            issues.append(_issue(
-                SEVERITY_BLOCKING,
-                "person_rank_mapping_missing",
-                [{"sheet": person_sheet, "field": "职级分类/职级"}],
-                len(missing_rank),
-                "活跃人员职级分类未映射到 VIP1–VIP5,舱位规则无法执行",
-                "提供 职级分类 → VIP 等级映射",
-                file_version=file_version,
-                requires_data=True,
-            ))
+            if config is not None and config.rank_mode == "raw_values":
+                raw_missing = [
+                    person for person in active
+                    if not str(
+                        _person_attrs(person).get("职级")
+                        or _person_attrs(person).get("职级分类")
+                        or ""
+                    ).strip()
+                ]
+                if raw_missing:
+                    issues.append(_issue(
+                        SEVERITY_BLOCKING,
+                        "person_rank_mapping_missing",
+                        [{"sheet": person_sheet, "field": "职级分类/职级"}],
+                        len(raw_missing),
+                        "活跃人员缺少职级分类数据,职级规则无法执行",
+                        "补充职级分类或职级列",
+                        file_version=file_version,
+                        requires_data=True,
+                    ))
+                else:
+                    issues.append(_issue(
+                        SEVERITY_INFO,
+                        "person_rank_rule_values_applied",
+                        [{"sheet": person_sheet, "field": "职级分类/职级"}],
+                        len(active),
+                        "职级按原始分类值执行:仅 VIP1→FC、VIP2→FCA 参与最低舱位规则,其他职级不映射 VIP",
+                        config.recovery_conditions.get(
+                            "rank", "如需更多职级参与规则,补充明确映射"
+                        ),
+                        file_version=file_version,
+                        evidence={
+                            "rank_rule_values": config.rank_rule_map(),
+                            "other_ranks": "保持原始分类,不强制经济舱、不擅自提升商务舱",
+                            "recovery": config.recovery_conditions.get("rank"),
+                        },
+                    ))
+            else:
+                issues.append(_issue(
+                    SEVERITY_BLOCKING,
+                    "person_rank_mapping_missing",
+                    [{"sheet": person_sheet, "field": "职级分类/职级"}],
+                    len(missing_rank),
+                    "活跃人员职级分类未映射到 VIP1–VIP5,舱位规则无法执行",
+                    "提供 职级分类 → VIP 等级映射",
+                    file_version=file_version,
+                    requires_data=True,
+                ))
         unresolved_cabin = [
             person for person in active
             if not _person_attrs(person).get("允许舱位集合")
@@ -342,17 +512,38 @@ def build_preflight_report(
         1 for person in active
         if str(_person_attrs(person).get("属地城市") or "").strip() not in port_cities
     )
-    if context.requires_connection and not context.has_connection_data and non_port_count:
-        issues.append(_issue(
-            SEVERITY_BLOCKING,
-            "domestic_connection_missing",
-            [{"sheet": person_sheet, "field": "城市"}],
-            non_port_count,
-            f"规则要求国内联程,{non_port_count} 名活跃人员不在口岸城市,但未提供联程数据",
-            "补充国内联程数据,或确认替代口径",
-            file_version=file_version,
-            requires_data=True,
-        ))
+    if context.requires_connection and not context.has_connection_data:
+        if config is not None and config.connection_mode == "skip_missing_data":
+            issues.append(_issue(
+                SEVERITY_INFO,
+                "domestic_connection_skipped",
+                [{"sheet": person_sheet, "field": "城市"}],
+                non_port_count,
+                f"规则要求国内联程,但无联程数据,{non_port_count} 名非口岸城市活跃人员不执行联程约束",
+                config.recovery_conditions.get(
+                    "connection", "补充国内联程数据后恢复执行"
+                ),
+                file_version=file_version,
+                evidence={
+                    "reason": config.skip_reasons.get("connection"),
+                    "recovery": config.recovery_conditions.get("connection"),
+                    "affected_active_persons": non_port_count,
+                    "constraints_disabled": [
+                        "connection_required", "avoid_backtracking"
+                    ],
+                },
+            ))
+        elif non_port_count:
+            issues.append(_issue(
+                SEVERITY_BLOCKING,
+                "domestic_connection_missing",
+                [{"sheet": person_sheet, "field": "城市"}],
+                non_port_count,
+                f"规则要求国内联程,{non_port_count} 名活跃人员不在口岸城市,但未提供联程数据",
+                "补充国内联程数据,或确认替代口径",
+                file_version=file_version,
+                requires_data=True,
+            ))
     if context.direct_only and any(
         len(item.leg_ids) > 1 for item in parse_result.itineraries
     ):
@@ -368,27 +559,69 @@ def build_preflight_report(
             options=["direct_only_no_transfer", "provided_plan_only", "other"],
         ))
     if context.lcc_restriction and not context.lcc_known:
-        issues.append(_issue(
-            SEVERITY_BLOCKING,
-            "lcc_status_unknown",
-            [{"sheet": parse_result.sheet_name, "field": "航空公司"}],
-            len(parse_result.pairs),
-            "廉航限制需要执行,但新格式没有航司廉航属性",
-            "补充航司是否廉航及周边城市口径;不得默认非廉航",
-            file_version=file_version,
-            requires_data=True,
-        ))
+        if config is not None and config.lcc_mode == "default_non_lcc":
+            issues.append(_issue(
+                SEVERITY_INFO,
+                "lcc_defaulted_non_lcc",
+                [{"sheet": parse_result.sheet_name, "field": "航空公司"}],
+                len(parse_result.pairs),
+                "无廉航标识,按客户确认默认非廉航;这是默认口径,未执行真实廉航规则",
+                config.recovery_conditions.get(
+                    "lcc", "补充航司是否廉航后恢复廉航规则"
+                ),
+                file_version=file_version,
+                evidence={
+                    "default": "非廉航",
+                    "applied_fields": ["Leg.是否廉航", "Itinerary.是否含廉航"],
+                    "reason": config.skip_reasons.get("lcc"),
+                    "recovery": config.recovery_conditions.get("lcc"),
+                    "rule_executed": False,
+                },
+            ))
+        else:
+            issues.append(_issue(
+                SEVERITY_BLOCKING,
+                "lcc_status_unknown",
+                [{"sheet": parse_result.sheet_name, "field": "航空公司"}],
+                len(parse_result.pairs),
+                "廉航限制需要执行,但新格式没有航司廉航属性",
+                "补充航司是否廉航及周边城市口径;不得默认非廉航",
+                file_version=file_version,
+                requires_data=True,
+            ))
     if context.batch_rule and not context.flight_batch_confirmed:
-        issues.append(_issue(
-            SEVERITY_BLOCKING,
-            "flight_batch_missing",
-            [{"sheet": parse_result.sheet_name, "field": "批次"}],
-            len(parse_result.pairs),
-            "新航班表没有批次列,按批次执行的规则无法运行",
-            "确认航班批次;人员批次不能直接替代航班批次",
-            file_version=file_version,
-            requires_data=True,
-        ))
+        if config is not None and config.batch_mode == "default":
+            issues.append(_issue(
+                SEVERITY_INFO,
+                "flight_batch_defaulted",
+                [{"sheet": parse_result.sheet_name, "field": "批次"}],
+                len(parse_result.pairs),
+                f"航班表无批次列,按客户确认默认批次 {config.batch_default};"
+                "人员与航班按批次硬匹配",
+                config.recovery_conditions.get(
+                    "batch", "补充航班批次列后按实际值执行"
+                ),
+                file_version=file_version,
+                evidence={
+                    "default_batch": config.batch_default,
+                    "applied_fields": [
+                        "Leg.批次", "Itinerary.批次", "Pair.批次", "池分组"
+                    ],
+                    "reason": config.skip_reasons.get("batch"),
+                    "recovery": config.recovery_conditions.get("batch"),
+                },
+            ))
+        else:
+            issues.append(_issue(
+                SEVERITY_BLOCKING,
+                "flight_batch_missing",
+                [{"sheet": parse_result.sheet_name, "field": "批次"}],
+                len(parse_result.pairs),
+                "新航班表没有批次列,按批次执行的规则无法运行",
+                "确认航班批次;人员批次不能直接替代航班批次",
+                file_version=file_version,
+                requires_data=True,
+            ))
     if context.capacity_flex and not context.capacity_flex_confirmed:
         issues.append(_issue(
             SEVERITY_BLOCKING,
@@ -401,19 +634,47 @@ def build_preflight_report(
             confirmable=True,
             options=["multi_airline_only", "all_same_port_batch", "other"],
         ))
-    if context.nearest_port and not context.has_store_city:
-        issues.append(_issue(
-            SEVERITY_BLOCKING,
-            "nearest_port_basis_missing",
-            [{"sheet": person_sheet, "field": "店铺城市"}],
-            len(active),
-            "规则要求最近口岸,但人员表没有店铺城市字段",
-            "补充店铺城市与距离口径,或确认改用属地城市/联程指标",
-            file_version=file_version,
-            confirmable=True,
-            options=["provide_store_city", "use_home_city", "use_connection_metric", "other"],
-        ))
+    if context.nearest_port and (
+        not context.has_store_city
+        or (config is not None and config.nearest_port_mode == "skip_missing_data")
+    ):
+        if config is not None and config.nearest_port_mode == "skip_missing_data":
+            issues.append(_issue(
+                SEVERITY_INFO,
+                "nearest_port_skipped",
+                [{"sheet": person_sheet, "field": "店铺城市"}],
+                len(active),
+                "缺店铺城市/联程指标,跳过最近口岸规则;保留独立软偏好“口岸城市=属地城市”",
+                config.recovery_conditions.get(
+                    "nearest_port", "补充店铺城市与距离口径后恢复最近口岸"
+                ),
+                file_version=file_version,
+                evidence={
+                    "reason": config.skip_reasons.get("nearest_port"),
+                    "recovery": config.recovery_conditions.get("nearest_port"),
+                    "retained_soft_preference": "prefer_match:口岸城市=属地城市",
+                },
+            ))
+        else:
+            issues.append(_issue(
+                SEVERITY_BLOCKING,
+                "nearest_port_basis_missing",
+                [{"sheet": person_sheet, "field": "店铺城市"}],
+                len(active),
+                "规则要求最近口岸,但人员表没有店铺城市字段",
+                "补充店铺城市与距离口径,或确认改用属地城市/联程指标",
+                file_version=file_version,
+                confirmable=True,
+                options=["provide_store_city", "use_home_city", "use_connection_metric", "other"],
+            ))
     if not context.capacity_basis:
+        capacity_formula = (
+            config.capacity_formula if config is not None else CAPACITY_AVAILABLE
+        )
+        options = [capacity_formula]
+        for value in ("total_only", "total_minus_reserved", "total_plus_extra", "other"):
+            if value not in options:
+                options.append(value)
         issues.append(_issue(
             SEVERITY_BLOCKING,
             "capacity_basis_unconfirmed",
@@ -423,7 +684,7 @@ def build_preflight_report(
             "确认可用运力公式并版本化;方案级已预订/追加机位不得逐航段重复扣减",
             file_version=file_version,
             confirmable=True,
-            options=["total_only", "total_minus_reserved", "total_plus_extra", "other"],
+            options=options,
         ))
     if context.time_window and not context.time_window_basis:
         issues.append(_issue(
@@ -463,6 +724,44 @@ def build_preflight_report(
             file_version=file_version,
         ))
 
+    # ── 同一物理航段总承运人数冲突:可以取最小值诊断,但不得静默放行。──
+    capacity_groups: dict[str, list[Any]] = {}
+    for leg in parse_result.legs:
+        if leg.shared_leg_id:
+            capacity_groups.setdefault(leg.shared_leg_id, []).append(leg)
+    for shared_id, members in capacity_groups.items():
+        if len(members) < 2:
+            continue
+        for cabin in ("F", "C", "Y"):
+            values = {
+                leg.capacities.get(cabin)
+                for leg in members
+                if leg.capacities.get(cabin) is not None
+            }
+            if len(values) <= 1:
+                continue
+            issues.append(_issue(
+                SEVERITY_BLOCKING,
+                "physical_capacity_total_conflict",
+                [
+                    {"sheet": parse_result.sheet_name, "row": leg.source.row,
+                     "field": "总承运人数"}
+                    for leg in members
+                ],
+                len(members),
+                f"{members[0].flight_no} 同一物理航段 {cabin} 总承运人数冲突:"
+                f"{sorted(values)};不得用最小值静默放行",
+                "核对各来源行总承运人数,确认真实容量后重新上传",
+                file_version=file_version,
+                requires_data=True,
+                evidence={
+                    "shared_leg_id": shared_id,
+                    "cabin": cabin,
+                    "values": sorted(values),
+                    "source_rows": [leg.source.row for leg in members],
+                },
+            ))
+
     severity_rank = {SEVERITY_BLOCKING: 0, SEVERITY_WARNING: 1, SEVERITY_INFO: 2}
     issues.sort(key=lambda item: (
         severity_rank.get(item["severity"], 9),
@@ -477,6 +776,9 @@ def build_preflight_report(
         "format": "itinerary_plan",
         "file_version": file_version,
         "generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
+        "execution_config": config.to_dict() if config is not None else None,
+        "config_version": config.version if config is not None else None,
+        "config_fingerprint": config.fingerprint() if config is not None else None,
         "summary": {
             "blocking": blocking,
             "warning": warnings,

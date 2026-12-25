@@ -17,6 +17,7 @@ from ortools.sat.python import cp_model
 
 from .constraints import ConstraintIR, ConstraintKind, ConstraintType
 from .effective import (
+    CAPACITY_AVAILABLE,
     CAPACITY_TOTAL_ONLY,
     EffectiveConfig,
     EffectiveConfigError,
@@ -87,6 +88,62 @@ class CompilerContext:
     candidate_failures: dict[tuple[str, str], list[str]] = field(default_factory=dict)
 
 
+def _int_or_none(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _apply_batch_matching(ctx: CompilerContext) -> None:
+    """人员批次与航班批次硬匹配;缺失默认批次已在有效配置中落实。"""
+    if not ctx.effective_config.batch_rule_enabled:
+        return
+    default_batch = ctx.effective_config.batch_default
+    for ui, unit in enumerate(ctx.units):
+        person_batches = {
+            _int_or_none(ctx.person_by_id[pid].attrs.get("批次"))
+            for pid in unit.person_ids
+        }
+        person_batches.discard(None)
+        if not person_batches:
+            person_batches = {default_batch}
+        for pi, pair in enumerate(ctx.flight_pairs):
+            pair_batches: set[int] = set()
+            for key in ("outbound", "return"):
+                flight = ctx.flight_by_id.get(str(pair.attrs.get(key, "")))
+                if flight is None:
+                    continue
+                batch = _int_or_none(flight.attrs.get("批次"))
+                if batch is not None:
+                    pair_batches.add(batch)
+                for physical_id in ctx.flight_physical_legs.get(flight.id, []):
+                    physical = ctx.physical_by_id.get(physical_id)
+                    if physical is not None:
+                        leg_batch = _int_or_none(physical.attrs.get("批次"))
+                        if leg_batch is not None:
+                            pair_batches.add(leg_batch)
+            if not pair_batches:
+                pair_batches = {default_batch}
+            if person_batches.isdisjoint(pair_batches):
+                ctx.model.add(ctx.x[ui][pi] == 0)
+                key = (unit.id, pair.id)
+                reason = (
+                    f"[批次匹配] 人员批次 {sorted(person_batches)} "
+                    f"与航班批次 {sorted(pair_batches)} 不一致"
+                )
+                reasons = ctx.candidate_failures.setdefault(key, [])
+                if reason not in reasons:
+                    reasons.append(reason)
+
+
 def _block_candidate(
     ctx: CompilerContext,
     unit_idx: int,
@@ -113,10 +170,9 @@ def compile_model(
     """Main entry: build the CP-SAT model from IR."""
     model = cp_model.CpModel()
     config = effective_config or EffectiveConfig()
-    if config.capacity_basis != CAPACITY_TOTAL_ONLY:
+    if config.capacity_basis not in {CAPACITY_TOTAL_ONLY, CAPACITY_AVAILABLE}:
         raise EffectiveConfigError(
-            f"容量公式未启用或未确认:{config.capacity_basis};"
-            "阶段二只支持 total_only,禁止猜测已预订/追加口径"
+            f"容量公式未启用或未确认:{config.capacity_basis};禁止猜测口径"
         )
 
     active = filter_active_persons(resources.persons)
@@ -124,6 +180,14 @@ def compile_model(
     pairs = resources.flight_pairs
     flights = resources.flights
     leg_view = build_effective_leg_view(resources, config)
+    if leg_view.capacity_conflicts:
+        detail = ", ".join(
+            f"{item['flight_no']}/{item['cabin']}={item['values']}"
+            for item in leg_view.capacity_conflicts[:6]
+        )
+        raise EffectiveConfigError(
+            f"物理航段总承运人数冲突,禁止按最小值静默求解:{detail}"
+        )
     if leg_view.unknown_capacity:
         detail = ", ".join(
             f"{leg_id}/{cabin}" for leg_id, cabin in leg_view.unknown_capacity[:8]
@@ -181,6 +245,9 @@ def compile_model(
 
     # Create seat-usage variables per flight per cabin
     _build_seat_usage_vars(ctx)
+
+    # 批次规则来自执行配置,不依赖 LLM 是否生成额外约束类型。
+    _apply_batch_matching(ctx)
 
     # Apply each constraint via dispatch
     for c in constraints:
@@ -410,14 +477,17 @@ def _handle_capacity_ratio(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
-    """池容量 = 池内物理航段席位配额。
+    """池容量 = 池内去程物理航段席位配额。
 
-    - 池内同一物理航段只计一次容量;
-    - used 为 Leg 占用次数(顺序多 Leg 会多次占用,跨 Pair 共享只计物理一次);
-    - tolerance 加在配额上;
-    - 跨口岸共享的物理容量在每个池各计一次配额,实际超售由全局硬容量防止。
+    - 池内同一物理航段只计一次容量;used 为 Leg 占用次数;
+    - 仅去程池,回程不跨方向抵扣;
+    - 1224 客户口径只有同一口岸、同一批次、多航司池可加 10 缺口;
+      单航司池只允许 sum(used) <= sum(available),且 80% 硬上限优先。
     """
     tolerance = c.params.get("tolerance", 10)
+    customer_formula = (
+        ctx.effective_config.capacity_basis == CAPACITY_AVAILABLE
+    )
 
     pools: dict[tuple, list[str]] = {}
     for f in ctx.flights:
@@ -426,13 +496,30 @@ def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
         port = f.attrs.get("口岸", "")
         if "(" in port:
             port = port.split("(")[0]
-        batch = f.attrs.get("批次", 0)
+        default_batch = ctx.effective_config.batch_default if customer_formula else 0
+        batch = _int_or_none(f.attrs.get("批次"))
+        if batch is None:
+            batch = default_batch
         key = (port, batch)
         for physical_id in ctx.flight_physical_legs.get(f.id, []):
             if physical_id not in pools.setdefault(key, []):
                 pools[key].append(physical_id)
 
     for key, physical_ids in pools.items():
+        if customer_formula:
+            airlines = {
+                str(ctx.physical_by_id[physical_id].attrs.get("航司") or "").strip()
+                for physical_id in physical_ids
+            }
+            airlines.discard("")
+            pool_tolerance = (
+                tolerance
+                if ctx.effective_config.capacity_flex_scope == "all_same_port_batch"
+                or len(airlines) >= 2
+                else 0
+            )
+        else:
+            pool_tolerance = tolerance
         for cabin in CABIN_NAMES:
             total_cap = 0
             for physical_id in physical_ids:
@@ -447,7 +534,7 @@ def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
                 for physical_id in physical_ids
                 if physical_id in ctx.seats_used
             )
-            ctx.model.add(pool_sum <= total_cap + tolerance)
+            ctx.model.add(pool_sum <= total_cap + pool_tolerance)
 
 
 def _itinerary_is_lcc(ctx: CompilerContext, flight_id: str) -> bool | None:
