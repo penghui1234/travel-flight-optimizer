@@ -72,6 +72,7 @@ from deploy.managed_login_branding import (
     ensure_branding,
     ensure_managed_login_version,
 )
+from deploy.lambda_packaging import mcp_lambda_extra_files
 
 
 def _load_deployed_config() -> dict:
@@ -1360,13 +1361,7 @@ def setup_lambda(_: dict[str, str]) -> str:
             "memory": 512,
             "architecture": LAMBDA_ARCHITECTURE,
             # mcp_tools 与 Solver 共用 params Schema；仅打包该校验侧(注册表随之入包)。
-            "extra": [
-                ROOT / "pipeline" / "constraint_schema.py",
-                ROOT / "pipeline" / "resource_schema.py",
-                ROOT / "pipeline" / "domain_pack.py",
-                *spec_files,
-                *domain_files,
-            ],
+            "extra": mcp_lambda_extra_files(),
             "requirements": ["numpy==1.26.4", "pandas==2.2.3", "openpyxl==3.1.5"],
         },
         {
