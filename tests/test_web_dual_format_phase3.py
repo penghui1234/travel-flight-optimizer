@@ -409,7 +409,8 @@ def test_resource_confirm_gate_blocks_then_opens_after_confirmation(client, monk
     )
     assert resp.status_code == 302
     assert f"sessions/{SID}/resources.json" in written
-    assert f"sessions/{SID}/solve_result.json" in written
+    assert f"sessions/{SID}/review_constraints.json" in written
+    assert f"sessions/{SID}/solve_result.json" not in written
 
 
 def test_resource_confirm_api_gate_returns_chinese_reason(client, monkeypatch):

@@ -1021,31 +1021,33 @@ def review_constraints(sid):
         # 检查是否是测试 token
         task_token = review["task_token"]
         if task_token.startswith("fake-"):
-            # 测试模式：保存数据到 S3
+            # 测试模式：规则是最后一道审核，模拟进入求解。
             flash("规则已保存", "success")
             _put_s3_json(f"sessions/{sid}/constraints.json", parsed)
-
-            # 删除 review_constraints.json，避免重复显示审核页面
-            try:
-                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_constraints.json")
-            except:
-                pass
+            _put_s3_json(f"sessions/{sid}/solve_result.json", {
+                "status": "TEST_MODE",
+                "message": "测试模式：未实际运行求解器",
+                "num_assigned": 0,
+                "convenience_score": 0,
+                "cost_score": 0,
+            })
+            meta["step"] = "done"
         else:
-            # 真实 token，提交到 Step Functions
+            # 真实 token，提交到 Step Functions；状态机随后保存规则并求解。
             sfn.send_task_success(
                 taskToken=task_token,
                 output=json.dumps({"constraints_json": parsed}, ensure_ascii=False),
             )
-            flash("规则已确认，请继续核对资源…", "info")
+            flash("规则已确认，开始求解分配…", "info")
+            meta["step"] = "solving"
 
-            # 删除 review_constraints.json，避免重复显示审核页面
-            try:
-                s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_constraints.json")
-            except:
-                pass
+        # 删除 review_constraints.json，避免重复显示审核页面
+        try:
+            s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/review_constraints.json")
+        except:
+            pass
 
         # 更新 meta
-        meta["step"] = "reviewing_resources"
         _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
         return redirect(url_for("session_status", sid=sid))
@@ -1149,17 +1151,15 @@ def review_resources(sid):
         _put_s3_json(resource_key, parsed)
         task_token = review["task_token"]
         if task_token.startswith("fake-"):
-            flash("资源已保存", "success")
-            _put_s3_json(f"sessions/{sid}/solve_result.json", {
-                "status": "TEST_MODE",
-                "message": "测试模式：未实际运行求解器",
-                "num_assigned": 0,
-                "convenience_score": 0,
-                "cost_score": 0
+            # 测试模式:资源确认后进入规则审核。
+            flash("资源已保存,请继续核对规则…", "success")
+            _put_s3_json(f"sessions/{sid}/review_constraints.json", {
+                "session_id": sid,
+                "step": "constraints",
+                "task_token": "fake-token",
             })
-
             meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
-            meta["step"] = "done"
+            meta["step"] = "review_constraints"
             _put_s3_json(f"sessions/{sid}/meta.json", meta)
         else:
             try:
@@ -1174,10 +1174,10 @@ def review_resources(sid):
                     "error",
                 )
                 return redirect(url_for("review_resources", sid=sid))
-            flash("资源已确认，正在分配航班（最长 2 分钟）…", "info")
+            flash("资源已确认，请继续核对规则…", "info")
 
             meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
-            meta["step"] = "solving"
+            meta["step"] = "review_constraints"
             _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
         _api_delete(f"sessions/{sid}/review_resources.json")
@@ -1344,12 +1344,12 @@ def api_status(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
 
     step = "extracting"
-    if solve_result:
-        step = "done"
-    elif review_resources:
+    if review_resources:
         step = "review_resources"
     elif review_constraints:
         step = "review_constraints"
+    elif solve_result:
+        step = "done"
 
     return {"step": step, "exec_status": exec_status}
 
@@ -1658,14 +1658,20 @@ def api_review_constraints(sid):
     task_token = review["task_token"]
     if task_token.startswith("fake-"):
         _put_s3_json(f"sessions/{sid}/constraints.json", parsed)
+        _put_s3_json(f"sessions/{sid}/solve_result.json", {
+            "status": "TEST_MODE", "message": "测试模式：未实际运行求解器",
+            "num_assigned": 0, "convenience_score": 0, "cost_score": 0,
+        })
+        step = "done"
     else:
         sfn.send_task_success(
             taskToken=task_token,
             output=json.dumps({"constraints_json": parsed}, ensure_ascii=False),
         )
+        step = "solving"
     _api_delete(f"sessions/{sid}/review_constraints.json")
     meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
-    meta["step"] = "reviewing_resources"
+    meta["step"] = step
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
     return jsonify({"ok": True})
 
@@ -1702,11 +1708,12 @@ def api_review_resources(sid):
     _put_s3_json(resource_key, parsed)
     task_token = review["task_token"]
     if task_token.startswith("fake-"):
-        _put_s3_json(f"sessions/{sid}/solve_result.json", {
-            "status": "TEST_MODE", "message": "测试模式：未实际运行求解器",
-            "num_assigned": 0, "convenience_score": 0, "cost_score": 0,
+        _put_s3_json(f"sessions/{sid}/review_constraints.json", {
+            "session_id": sid,
+            "step": "constraints",
+            "task_token": "fake-token",
         })
-        step = "done"
+        step = "review_constraints"
     else:
         try:
             sfn.send_task_success(
@@ -1718,7 +1725,7 @@ def api_review_resources(sid):
                 "error": "资源已保存，但恢复工作流失败，请重试",
                 "code": exc.response["Error"].get("Code", "AWS错误"),
             }), 409
-        step = "solving"
+        step = "review_constraints"
     _api_delete(f"sessions/{sid}/review_resources.json")
     meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
     meta["step"] = step

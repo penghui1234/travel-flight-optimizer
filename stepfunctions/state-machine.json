@@ -106,7 +106,7 @@
       "Choices": [
         {
           "Condition": "{% $validatorStatus = 'completed' %}",
-          "Next": "WaitForConstraintReview"
+          "Next": "WaitForResourceReview"
         },
         {
           "Condition": "{% $validatorStatus = 'error' %}",
@@ -144,7 +144,7 @@
         "Body": "{% $constraintsJson %}",
         "ContentType": "application/json"
       },
-      "Next": "WaitForResourceReview"
+      "Next": "Solve"
     },
     "WaitForResourceReview": {
       "Type": "Task",
@@ -157,7 +157,7 @@
         "ContentType": "application/json"
       },
       "TimeoutSeconds": 86400,
-      "Next": "Solve"
+      "Next": "WaitForConstraintReview"
     },
     "Solve": {
       "Type": "Task",
