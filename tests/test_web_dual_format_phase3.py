@@ -305,6 +305,32 @@ def test_resource_page_shows_plans_segments_and_preflight(client, monkeypatch):
     assert "数据预检" in html
     assert "转机时间标注 1h55m" in html
     assert "确认口径" in html
+    assert f"fetch('/session/{SID}/preflight/confirm'" in html
+    assert f"fetch('/api/session/{SID}/preflight/confirm'" not in html
+
+
+def test_preflight_confirm_page_route_uses_cookie_session(client, monkeypatch):
+    report = _report(with_data_blocker=False)
+    issue_id = "price_incomplete:price1"
+    objects = {f"sessions/{SID}/preflight_report.json": report}
+    written = {}
+    _install_objects(monkeypatch, objects, written)
+
+    resp = client.post(
+        f"/session/{SID}/preflight/confirm",
+        json={
+            "issue_id": issue_id,
+            "value": "solve_without_cost_objective",
+            "note": "页面路由回归测试",
+        },
+    )
+
+    assert resp.status_code == 200
+    state = resp.get_json()
+    confirmed = next(i for i in state["issues"] if i["issue_id"] == issue_id)
+    assert confirmed["confirmation_status"] == "confirmed"
+    store = written[f"sessions/{SID}/preflight_confirmations.json"]
+    assert store["confirmations"][issue_id]["value"] == "solve_without_cost_objective"
 
 
 def test_legacy_resource_page_has_no_new_format_sections(client, monkeypatch):
