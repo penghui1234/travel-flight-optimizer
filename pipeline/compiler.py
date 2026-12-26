@@ -144,6 +144,40 @@ def _apply_batch_matching(ctx: CompilerContext) -> None:
                     reasons.append(reason)
 
 
+def _flight_is_multileg(ctx: CompilerContext, flight_id: str) -> bool:
+    """优先按行程 leg_ids 判定转机，旧格式回退到物理航段数。"""
+    flight = ctx.flight_by_id.get(flight_id)
+    leg_ids = flight.attrs.get("leg_ids") if flight is not None else None
+    if isinstance(leg_ids, (list, tuple)) and leg_ids:
+        return len(leg_ids) > 1
+    return len(ctx.flight_physical_legs.get(flight_id, [])) > 1
+
+
+def _apply_direct_only_policy(ctx: CompilerContext) -> None:
+    """把直航确认落实到候选：仅 direct_only_no_transfer 排除多航段。"""
+    mode = ctx.effective_config.direct_only_interpretation
+    if mode == "provided_plan_only":
+        return
+    if mode != "direct_only_no_transfer":
+        raise EffectiveConfigError(f"不支持的直航口径:{mode};禁止猜测")
+
+    for ui, unit in enumerate(ctx.units):
+        for pi, pair in enumerate(ctx.flight_pairs):
+            outbound_id = str(pair.attrs.get("outbound", ""))
+            return_id = str(pair.attrs.get("return", ""))
+            if not (
+                _flight_is_multileg(ctx, outbound_id)
+                or _flight_is_multileg(ctx, return_id)
+            ):
+                continue
+            ctx.model.add(ctx.x[ui][pi] == 0)
+            key = (unit.id, pair.id)
+            reasons = ctx.candidate_failures.setdefault(key, [])
+            reason = "[直航口径] 当前确认为不可转机，航班对包含多航段行程"
+            if reason not in reasons:
+                reasons.append(reason)
+
+
 def _block_candidate(
     ctx: CompilerContext,
     unit_idx: int,
@@ -162,6 +196,27 @@ def _block_candidate(
     ctx.model.add(ctx.x[unit_idx][pair_idx] == 0)
 
 
+def applicable_constraints(
+    constraints: list[ConstraintIR],
+    config: EffectiveConfig,
+) -> list[ConstraintIR]:
+    """按有效执行配置排除已跳过或无法执行的约束。
+
+    条件跳过必须落在编译器这一层，不能只改页面/预检展示；否则 LLM 规则里
+    残留的硬约束仍会把候选置零。
+    """
+    skipped: set[ConstraintType] = set()
+    if config.connection_skipped:
+        skipped.update({
+            ConstraintType.CONNECTION_REQUIRED,
+            ConstraintType.AVOID_BACKTRACKING,
+            ConstraintType.NEAREST_PORT,
+        })
+    if config.nearest_port_skipped:
+        skipped.add(ConstraintType.NEAREST_PORT)
+    return [constraint for constraint in constraints if constraint.type not in skipped]
+
+
 def compile_model(
     constraints: list[ConstraintIR],
     resources: ResourceSet,
@@ -174,6 +229,7 @@ def compile_model(
         raise EffectiveConfigError(
             f"容量公式未启用或未确认:{config.capacity_basis};禁止猜测口径"
         )
+    applicable = applicable_constraints(constraints, config)
 
     active = filter_active_persons(resources.persons)
     units = build_units(active)
@@ -241,7 +297,7 @@ def compile_model(
         model.add_exactly_one(row)
 
     # Create actual cabin assignment variables (supports downgrade but not upgrade).
-    _build_cabin_assignment_vars(ctx, constraints)
+    _build_cabin_assignment_vars(ctx, applicable)
 
     # Create seat-usage variables per flight per cabin
     _build_seat_usage_vars(ctx)
@@ -249,8 +305,11 @@ def compile_model(
     # 批次规则来自执行配置,不依赖 LLM 是否生成额外约束类型。
     _apply_batch_matching(ctx)
 
+    # 直航口径同样必须落实到候选层。
+    _apply_direct_only_policy(ctx)
+
     # Apply each constraint via dispatch
-    for c in constraints:
+    for c in applicable:
         handler = HANDLERS.get(c.type)
         if handler:
             handler(ctx, c) # 调用 _handle_*(ctx, c) 函数处理约束

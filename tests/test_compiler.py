@@ -8,7 +8,9 @@
 
 from ortools.sat.python import cp_model
 
-from pipeline.compiler import compile_model
+from pipeline.compiler import applicable_constraints, compile_model
+from pipeline.effective import EffectiveConfig
+from pipeline.resources import Resource, ResourceSet
 
 from factories import (
     demo_constraints,
@@ -162,6 +164,124 @@ def test_connection_required_satisfied_by_connection():
     _, _, status = direct_solve(
         [make_constraint("R-CONN", "hard", "connection_required")], resources)
     assert status in FEASIBLE
+
+
+def test_connection_skip_removes_candidate_blocks_and_restores_with_data():
+    """缺联程数据时 C11 不得执行；配置恢复后仍按原规则阻断。"""
+    constraints = [
+        make_constraint("R-CONN", "hard", "connection_required"),
+        make_constraint("R-BACK", "soft", "avoid_backtracking"),
+        make_constraint("R-NEAR", "soft", "nearest_port", {"metric": "价格"}),
+    ]
+    resources = demo_resources()
+
+    skipped = EffectiveConfig(connection_skipped=True)
+    assert applicable_constraints(constraints, skipped) == []
+    ctx = compile_model(constraints, resources, skipped)
+    assert ctx.candidate_failures == {}
+    solver = cp_model.CpSolver()
+    assert solver.solve(ctx.model) in FEASIBLE
+
+    restored = EffectiveConfig(
+        connection_skipped=False,
+        nearest_port_skipped=False,
+    )
+    assert [c.id for c in applicable_constraints(constraints, restored)] == [
+        "R-CONN", "R-BACK", "R-NEAR",
+    ]
+    ctx = compile_model(constraints, resources, restored)
+    assert any(
+        "[R-CONN]" in reason
+        for reasons in ctx.candidate_failures.values()
+        for reason in reasons
+    )
+
+
+def test_direct_only_confirmation_controls_multileg_candidates():
+    """provided_plan_only 保留转机；direct_only_no_transfer 才排除。"""
+    persons = [make_person("P001", cabin="经济舱", household="HJ-001", city="北京")]
+    legs = [
+        Resource("L-CA-O", {
+            "航班号": "CA1", "方向": "去程", "口岸": "北京",
+            "总机位": {"F": 2, "C": 4, "Y": 8},
+            "共享航段ID": "P-CA-O", "是否廉航": False,
+        }),
+        Resource("L-CA-R", {
+            "航班号": "CA2", "方向": "回程", "口岸": "北京",
+            "总机位": {"F": 2, "C": 4, "Y": 8},
+            "共享航段ID": "P-CA-R", "是否廉航": False,
+        }),
+        Resource("L-MU-O1", {
+            "航班号": "MU1", "方向": "去程", "口岸": "北京",
+            "总机位": {"F": 2, "C": 4, "Y": 8},
+            "共享航段ID": "P-MU-O1", "是否廉航": False,
+        }),
+        Resource("L-MU-O2", {
+            "航班号": "MU2", "方向": "去程", "口岸": "北京",
+            "总机位": {"F": 2, "C": 4, "Y": 8},
+            "共享航段ID": "P-MU-O2", "是否廉航": False,
+        }),
+        Resource("L-MU-R", {
+            "航班号": "MU3", "方向": "回程", "口岸": "北京",
+            "总机位": {"F": 2, "C": 4, "Y": 8},
+            "共享航段ID": "P-MU-R", "是否廉航": False,
+        }),
+    ]
+    flights = [
+        Resource("IT-CA-O", {
+            "leg_ids": ["L-CA-O"], "口岸": "北京", "方向": "去程",
+            "是否含廉航": False,
+        }),
+        Resource("IT-CA-R", {
+            "leg_ids": ["L-CA-R"], "口岸": "北京", "方向": "回程",
+            "是否含廉航": False,
+        }),
+        Resource("IT-MU-O", {
+            "leg_ids": ["L-MU-O1", "L-MU-O2"], "口岸": "北京", "方向": "去程",
+            "是否含廉航": False,
+        }),
+        Resource("IT-MU-R", {
+            "leg_ids": ["L-MU-R"], "口岸": "北京", "方向": "回程",
+            "是否含廉航": False,
+        }),
+    ]
+    pairs = [
+        Resource("PAIR-CA", {
+            "outbound": "IT-CA-O", "return": "IT-CA-R", "口岸": "北京",
+        }),
+        Resource("PAIR-MU", {
+            "outbound": "IT-MU-O", "return": "IT-MU-R", "口岸": "北京",
+        }),
+    ]
+    resources = ResourceSet(
+        persons=persons, legs=legs, flights=flights, flight_pairs=pairs,
+    )
+    constraints = [make_constraint("R-ATTEND", "hard", "must_attend")]
+
+    provided = EffectiveConfig(direct_only_interpretation="provided_plan_only")
+    ctx = compile_model(constraints, resources, provided)
+    assert not any(
+        "直航口径" in reason
+        for reasons in ctx.candidate_failures.values()
+        for reason in reasons
+    )
+
+    no_transfer = EffectiveConfig(
+        direct_only_interpretation="direct_only_no_transfer"
+    )
+    ctx = compile_model(constraints, resources, no_transfer)
+    for unit in ctx.units:
+        assert any(
+            "直航口径" in reason
+            for reason in ctx.candidate_failures[(unit.id, "PAIR-MU")]
+        )
+        assert (unit.id, "PAIR-CA") not in ctx.candidate_failures
+    solver = cp_model.CpSolver()
+    assert solver.solve(ctx.model) in FEASIBLE
+    assert all(
+        solver.value(ctx.x[ui][ctx.pair_idx["PAIR-CA"]]) == 1
+        for ui in range(len(ctx.units))
+    )
 
 
 # ── forbidden_for_subset(廉航限制) ───────────────────────────────────────────

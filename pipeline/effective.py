@@ -25,6 +25,10 @@ COST_WITHOUT_OBJECTIVE = "not_run_missing_price"
 COST_CONFIRMED_WITHOUT = "not_run_confirmed_without_cost"
 COST_UNRESOLVED = "unresolved"
 
+DIRECT_PROVIDED_PLAN_ONLY = "provided_plan_only"
+DIRECT_NO_TRANSFER = "direct_only_no_transfer"
+_DIRECT_ONLY_MODES = frozenset({DIRECT_PROVIDED_PLAN_ONLY, DIRECT_NO_TRANSFER})
+
 
 class EffectiveConfigError(ValueError):
     """有效求解配置无法安全执行时阻断。"""
@@ -52,6 +56,7 @@ class EffectiveConfig:
     transfer_time_basis: str | None = None
     execution_config_version: str | None = None
     capacity_flex_scope: str = "multi_airline_only"
+    direct_only_interpretation: str = "provided_plan_only"
 
 @dataclass
 class PhysicalLeg:
@@ -188,7 +193,20 @@ def derive_effective_config(
         values["capacity_flex_scope"] = flex_scope
     direct_only = _confirmed_value(state, "direct_only_conflict")
     if direct_only is not None:
+        if direct_only not in _DIRECT_ONLY_MODES:
+            raise EffectiveConfigError(
+                f"不支持的直航确认值:{direct_only};请重新选择明确口径"
+            )
         values["direct_only"] = direct_only
+        direct_mode = direct_only
+    elif exec_config is not None:
+        direct_mode = exec_config.direct_only_interpretation
+    else:
+        direct_mode = DIRECT_PROVIDED_PLAN_ONLY
+    if direct_mode not in _DIRECT_ONLY_MODES:
+        raise EffectiveConfigError(
+            f"不支持的直航执行口径:{direct_mode};禁止猜测"
+        )
 
     transfer_values = [
         str((issue.get("confirmation") or {}).get("value"))
@@ -238,6 +256,7 @@ def derive_effective_config(
             flex_scope
             or (exec_config.capacity_flex_scope if exec_config is not None else "multi_airline_only")
         ),
+        direct_only_interpretation=direct_mode,
     )
 
 
