@@ -11,6 +11,7 @@ from pipeline.compiler import compile_model
 from pipeline.constraints import ConstraintIR, load_constraints, save_constraints
 from pipeline.effective import (
     CAPACITY_AVAILABLE,
+    COST_CONFIRMED_WITHOUT,
     EffectiveConfig,
     EffectiveConfigError,
     build_effective_leg_view,
@@ -547,6 +548,31 @@ def test_full_gate_requires_all_transfer_confirmations_and_q1_scope():
     assert allowed_cabins(person, eligibility.params["mapping"]) == ["F", "C"]
     assert "问题2" not in "".join(c.description for c in constraints)
     assert "问题3" not in "".join(c.description for c in constraints)
+
+    # 安全默认值与确认映射必须进入有效配置，而非只留在页面记录。
+    direct_issue = next(
+        issue for issue in report["issues"]
+        if issue["code"] == "direct_only_conflict"
+    )
+    price_issue = next(
+        issue for issue in report["issues"]
+        if issue["code"] == "price_incomplete"
+    )
+    assert direct_issue["options"][0] == "provided_plan_only"
+    assert price_issue["options"][0] == "solve_without_cost_objective"
+
+    effective = derive_effective_config(report, store)
+    assert effective.direct_only_interpretation == "provided_plan_only"
+    assert effective.cost_mode == COST_CONFIRMED_WITHOUT
+    assert effective.require_complete_prices is False
+
+    no_transfer = new_confirmation_store("v1")
+    no_transfer = confirm_issue(
+        no_transfer, report, direct_issue["issue_id"],
+        confirmed_by="tester", value="direct_only_no_transfer",
+    )
+    direct_config = derive_effective_config(report, no_transfer)
+    assert direct_config.direct_only_interpretation == "direct_only_no_transfer"
 
 
 def test_q1_constraints_are_loadable_and_exclude_examples(tmp_path):

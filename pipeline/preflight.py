@@ -41,6 +41,29 @@ DEFAULT_GATE_OPTIONS = {
     "transfer_time_mismatch": TRANSFER_TIME_OPTIONS,
 }
 
+# 旧报告也可能还保留危险选项顺序；展示/确认前统一把安全口径排第一。
+SAFE_GATE_OPTION_ORDER = {
+    "direct_only_conflict": [
+        "provided_plan_only",
+        "direct_only_no_transfer",
+        "other",
+    ],
+    "price_incomplete": [
+        "solve_without_cost_objective",
+        "provide_prices",
+        "other",
+    ],
+}
+
+
+def _preferred_gate_options(code: str, options: list[str]) -> list[str]:
+    """按安全顺序排列选项，未知值保留在末尾，不能静默删除。"""
+    preferred = SAFE_GATE_OPTION_ORDER.get(code)
+    if not preferred:
+        return options
+    rank = {value: index for index, value in enumerate(preferred)}
+    return sorted(options, key=lambda value: rank.get(value, len(rank)))
+
 
 def _gate_options(issue: Mapping[str, Any]) -> list[str] | None:
     """返回问题可选确认值;旧报告缺少 options 时补齐门禁口径。"""
@@ -51,11 +74,14 @@ def _gate_options(issue: Mapping[str, Any]) -> list[str] | None:
 
 
 def _normalise_gate_issue(issue: dict[str, Any]) -> dict[str, Any]:
-    """让旧预检报告里的转机时间差异也可确认,不改原始 issue。"""
-    if issue.get("code") in DEFAULT_GATE_OPTIONS:
+    """补齐旧报告可确认性，并把危险选项顺序调整为安全默认。"""
+    code = str(issue.get("code"))
+    if code in DEFAULT_GATE_OPTIONS:
         issue["confirmable"] = True
         issue.setdefault("requires_data", False)
-        issue["options"] = _gate_options(issue)
+    options = _gate_options(issue)
+    if options:
+        issue["options"] = _preferred_gate_options(code, options)
     return issue
 
 
@@ -556,7 +582,7 @@ def build_preflight_report(
             "确认“直航”是指不可转机,还是只能使用给定航班计划",
             file_version=file_version,
             confirmable=True,
-            options=["direct_only_no_transfer", "provided_plan_only", "other"],
+            options=["provided_plan_only", "direct_only_no_transfer", "other"],
         ))
     if context.lcc_restriction and not context.lcc_known:
         if config is not None and config.lcc_mode == "default_non_lcc":
@@ -711,7 +737,7 @@ def build_preflight_report(
             "补齐价格,或确认在缺少成本目标的情况下继续求解",
             file_version=file_version,
             confirmable=True,
-            options=["provide_prices", "solve_without_cost_objective", "other"],
+            options=["solve_without_cost_objective", "provide_prices", "other"],
         ))
     if "问题2" in rules_text or "问题3" in rules_text or "HU429" in rules_text:
         issues.append(_issue(

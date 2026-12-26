@@ -126,7 +126,11 @@ def _find_candidate_conflicts(
         f"阻断原因统计：{counts}。详情已按人员组和航班对写入不可行原因。"
     )
     return [summary], details
-from .compiler import CompilerContext, compile_model
+from .compiler import (
+    CompilerContext,
+    applicable_constraints,
+    compile_model,
+)
 from .constraints import ConstraintIR, load_constraints
 from .effective import (
     COST_CONFIRMED_WITHOUT,
@@ -183,7 +187,8 @@ def solve(
 ) -> Solution | InfeasibilityReport:
     """Run the two-stage solver."""
     config = effective_config or EffectiveConfig()
-    ctx = compile_model(constraints, resources, config)
+    effective_constraints = applicable_constraints(constraints, config)
+    ctx = compile_model(effective_constraints, resources, config)
 
     # Stage 1: minimize convenience penalties
     model = ctx.model
@@ -201,7 +206,7 @@ def solve(
     status = solver.solve(model)
 
     if status == cp_model.INFEASIBLE:
-        return _diagnose_infeasibility(ctx, constraints, resources)
+        return _diagnose_infeasibility(ctx, effective_constraints, resources)
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return InfeasibilityReport(

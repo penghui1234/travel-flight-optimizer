@@ -200,3 +200,45 @@ def test_confirmation_value_must_be_an_allowed_option(report):
             store, report, issue["issue_id"],
             confirmed_by="tester@example.com", value="merge_anyway",
         )
+
+
+def test_old_report_gate_options_are_reordered_to_safe_defaults():
+    """旧报告即使保存危险选项顺序，页面状态也必须安全项置顶且不改原报告。"""
+    report = {
+        "file_version": "v-old",
+        "issues": [
+            {
+                "issue_id": "direct_only_conflict:old",
+                "code": "direct_only_conflict",
+                "severity": "blocking",
+                "confirmable": True,
+                "options": [
+                    "direct_only_no_transfer",
+                    "provided_plan_only",
+                    "other",
+                ],
+            },
+            {
+                "issue_id": "price_incomplete:old",
+                "code": "price_incomplete",
+                "severity": "warning",
+                "confirmable": True,
+                "options": [
+                    "provide_prices",
+                    "solve_without_cost_objective",
+                    "other",
+                ],
+            },
+        ],
+    }
+    state = evaluate_preflight(report, new_confirmation_store("v-old"))
+    options = {issue["code"]: issue["options"] for issue in state["issues"]}
+    assert options["direct_only_conflict"] == [
+        "provided_plan_only", "direct_only_no_transfer", "other",
+    ]
+    assert options["price_incomplete"] == [
+        "solve_without_cost_objective", "provide_prices", "other",
+    ]
+    # evaluate_preflight 只改副本，不回写旧报告。
+    assert report["issues"][0]["options"][0] == "direct_only_no_transfer"
+    assert report["issues"][1]["options"][0] == "provide_prices"
