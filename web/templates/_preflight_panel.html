@@ -92,7 +92,7 @@ async function submitPreflightConfirm(issueId) {
   const value = document.getElementById('pfValue').value;
   const note = document.getElementById('pfNote').value;
   try {
-    const response = await fetch('/api/session/{{ sid }}/preflight/confirm', {
+    const response = await fetch('/session/{{ sid }}/preflight/confirm', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({issue_id: issueId, value: value, note: note})

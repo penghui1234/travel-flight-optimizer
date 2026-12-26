@@ -1769,6 +1769,8 @@ def api_preflight(sid):
     return jsonify(state)
 
 
+# 页面路由由网关 catch-all 放行后校验 HttpOnly Cookie；API 路由保留给带 Bearer token 的 SPA。
+@app.route("/session/<sid>/preflight/confirm", methods=["POST"])
 @app.route("/api/session/<sid>/preflight/confirm", methods=["POST"])
 def api_preflight_confirm(sid):
     report = _load_s3_json(f"sessions/{sid}/preflight_report.json")
