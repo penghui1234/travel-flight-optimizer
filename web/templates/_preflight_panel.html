@@ -13,6 +13,8 @@
     .pf-opt input:checked + .pf-opt-card { border-color:#6366f1; background:#eef2ff; }
     .pf-opt .pf-opt-card::before { content:''; position:absolute; left:12px; top:13px; width:12px; height:12px; border-radius:50%; border:2px solid #cbd5e1; background:#fff; box-sizing:border-box; }
     .pf-opt input:checked + .pf-opt-card::before { border-color:#6366f1; background:#6366f1; box-shadow:inset 0 0 0 2px #fff; }
+    /* 预检确认弹窗加宽(仅含单选卡片的弹窗,不影响其他模态框) */
+    .modal-card:has(.pf-opt) { width: 640px; max-height: calc(100vh - 64px); overflow-y: auto; }
   </style>
   <h3 style="margin-top:0">数据预检
     <span style="font-size:0.8rem;color:#64748b">
