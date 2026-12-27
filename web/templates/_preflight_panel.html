@@ -51,7 +51,9 @@
       <span style="flex:0 0 auto;font-size:0.74rem;padding:1px 7px;border-radius:4px;background:{{ sev[1] }};color:{{ sev[2] }};white-space:nowrap">{{ sev[0] }}</span>
       <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.85rem">{{ issue.message }}</span>
       {% if issue.confirmation_status == 'confirmed' %}
-        <span style="flex:0 0 auto;font-size:0.8rem;color:#166534;white-space:nowrap">已确认</span>
+        {% set cf_copy = (issue.option_meanings or {}).get(issue.confirmation.value, {}) %}
+        {% set cf_label = cf_copy.get('label') or issue.confirmation.value %}
+        <span style="flex:0 1 auto;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.8rem;color:#166534" title="{{ cf_label }}">已确认：{{ cf_label }}</span>
       {% elif issue.confirmation_status == 'stale' %}
         <span style="flex:0 0 auto;font-size:0.8rem;color:#92400e;white-space:nowrap">旧确认已失效</span>
       {% elif issue.requires_data %}
@@ -72,8 +74,10 @@
       <div style="margin-bottom:4px"><b>问题：</b>{{ issue.message }}</div>
       <div style="margin-bottom:4px"><b>需要处理：</b>{{ issue.resolution }}</div>
       {% if issue.confirmation_status == 'confirmed' %}
+      {% set cf_copy = (issue.option_meanings or {}).get(issue.confirmation.value, {}) %}
+      {% set cf_label = cf_copy.get('label') or issue.confirmation.value %}
       <div style="font-size:0.78rem;color:#64748b">
-        <b>确认记录：</b>{{ issue.confirmation.value }} · {{ issue.confirmation.confirmed_by }} · {{ issue.confirmation.confirmed_at }}{% if issue.confirmation.note %} · {{ issue.confirmation.note }}{% endif %}
+        <b>确认记录：</b>{{ cf_label }}{% if cf_label != issue.confirmation.value %}（{{ issue.confirmation.value }}）{% endif %} · {{ issue.confirmation.confirmed_by }} · {{ issue.confirmation.confirmed_at[:19].replace('T',' ') }}{{ issue.confirmation.confirmed_at[26:] }}{% if issue.confirmation.note %} · {{ issue.confirmation.note }}{% endif %}
       </div>
       {% endif %}
     </div>
