@@ -489,6 +489,13 @@ def _first_leg_attrs(view: EffectiveLegView, itinerary_id: str) -> dict[str, Any
     return view.by_id[physical_ids[0]].attrs
 
 
+def _last_leg_attrs(view: EffectiveLegView, itinerary_id: str) -> dict[str, Any]:
+    physical_ids = view.flight_legs.get(itinerary_id, [])
+    if not physical_ids:
+        return {}
+    return view.by_id[physical_ids[-1]].attrs
+
+
 def _first_leg_airline(view: EffectiveLegView, itinerary_id: str) -> str:
     attrs = _first_leg_attrs(view, itinerary_id)
     airline = attrs.get("航司")
@@ -571,6 +578,9 @@ def write_solution_csv(
         if new_format:
             ob_first = _first_leg_attrs(view, a.outbound_flight)
             rt_first = _first_leg_attrs(view, a.return_flight)
+            # 抵达口径为"最终目的地到达"：转机行程取末段，直飞首段即末段不变。
+            ob_last = _last_leg_attrs(view, a.outbound_flight)
+            rt_last = _last_leg_attrs(view, a.return_flight)
             cost_fields = _new_format_cost_fields(
                 view, resources, pair_resources[a.flight_pair_id], a.cabin, solution
             )
@@ -590,13 +600,13 @@ def write_solution_csv(
                 ) if view.flight_legs.get(a.outbound_flight) else "",
                 "去程航司": _first_leg_airline(view, a.outbound_flight),
                 "去程起飞": ob_first.get("起飞", ""),
-                "去程抵达": ob_first.get("抵达", ""),
+                "去程抵达": ob_last.get("抵达", ""),
                 "回程航班": _physical_display_name(
                     view, view.flight_legs[a.return_flight][0]
                 ) if view.flight_legs.get(a.return_flight) else "",
                 "回程航司": _first_leg_airline(view, a.return_flight),
                 "回程起飞": rt_first.get("起飞", ""),
-                "回程抵达": rt_first.get("抵达", ""),
+                "回程抵达": rt_last.get("抵达", ""),
                 "去程票价": cost_fields["去程票价"],
                 "去程税费": cost_fields["去程税费"],
                 "回程票价": cost_fields["回程票价"],
@@ -685,9 +695,12 @@ def write_stats_csv(
     """
     view = build_effective_leg_view(resources, effective_config)
     usage: dict[tuple[str, str], int] = {}
+    used_ports: dict[str, dict[str, None]] = {}
     for a in solution.assignments:
         for physical_id in view.pair_legs.get(a.flight_pair_id, []):
             usage[(physical_id, a.cabin)] = usage.get((physical_id, a.cabin), 0) + 1
+            if a.port:
+                used_ports.setdefault(physical_id, {})[a.port] = None
 
     if _is_new_format(resources):
         rows = []
@@ -697,6 +710,8 @@ def write_stats_csv(
                 "航班号": _physical_display_name(view, physical.id),
                 "航司": fa.get("航司") or "",
                 "口岸": fa.get("口岸", ""),
+                # 共享航段的载客来源口岸,按分配出现顺序;未分配行为空。
+                "使用口岸": "/".join(used_ports.get(physical.id, {})),
                 "方向": fa.get("方向", ""),
                 "日期": fa.get("日期", ""),
                 "起飞": fa.get("起飞", ""),
