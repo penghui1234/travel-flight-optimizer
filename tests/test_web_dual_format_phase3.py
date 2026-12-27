@@ -374,7 +374,7 @@ def _constraint_objects(report):
     }
 
 
-def test_rule_review_page_shows_preflight_and_blocks_approval(client, monkeypatch):
+def test_rule_review_page_hides_panels_but_gate_still_blocks(client, monkeypatch):
     report = _report()
     objects = _constraint_objects(report)
     written = {}
@@ -383,9 +383,9 @@ def test_rule_review_page_shows_preflight_and_blocks_approval(client, monkeypatc
     resp = client.get(f"/session/{SID}/review/constraints")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    assert "数据预检" in html
-    assert "方案与航段" in html
-    assert "航班日期 2026-05-23" in html
+    # 预检面板与方案航段视图只在核对资源页展示,规则页不再重复渲染
+    assert "数据预检" not in html
+    assert "方案与航段" not in html
 
     resp = client.post(
         f"/session/{SID}/review/constraints",
@@ -513,7 +513,7 @@ def test_preflight_confirm_api_writes_audit_and_reupload_restarts(client, monkey
     ]
 
 
-def test_result_page_new_format_shows_plans_and_csv_segments(client, monkeypatch):
+def test_result_page_shows_csv_segments_without_panels(client, monkeypatch):
     resources = _itinerary_resources()
     report = _report(with_data_blocker=False)
     csv_text = (
@@ -543,9 +543,11 @@ def test_result_page_new_format_shows_plans_and_csv_segments(client, monkeypatch
     resp = client.get(f"/session/{SID}/result")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    assert "方案与航段" in html
-    assert "北京 · 方案 1" in html
-    assert "数据预检" in html
+    # 预检面板与方案航段视图只在核对资源页展示,结果页不再重复渲染
+    assert "方案与航段" not in html
+    assert "北京 · 方案 1" not in html
+    assert "数据预检" not in html
+    # 结果明细仍逐人展示航段列
     assert "去程航段" in html and "回程航段" in html
     assert "EK191 2026-05-23 北京→迪拜" in html
     assert "未知" in html  # 成本不完整不显示 0 元
