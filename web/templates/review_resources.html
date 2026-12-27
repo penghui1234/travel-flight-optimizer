@@ -235,6 +235,7 @@ tbody tr:hover { background: #f8fafc; }
         <thead>
           <tr>
             <th>航司代码</th>
+            <th>航司名称</th>
             <th>是否廉航</th>
           </tr>
         </thead>
@@ -242,6 +243,7 @@ tbody tr:hover { background: #f8fafc; }
           {% for a in r.airline %}
           <tr>
             <td><strong>{{ a.id }}</strong></td>
+            <td>{{ a.get('attrs', {}).get('名称') or a.get('attrs', {}).get('航空公司名称', '') }}</td>
             <td>{{ '是' if a.get('attrs', {}).get('is_lcc', False) else '否' }}</td>
           </tr>
           {% endfor %}
