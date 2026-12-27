@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """阶段二物理航段容量/成本合成资源验收(T1-T15)。
 
 不使用客户文件、不执行真实联调;所有资源均为合成“已确认/已补数据”。
@@ -722,3 +722,131 @@ def test_t15_legacy_csv_contract_unchanged(tmp_path):
             "C舱总机位", "C舱已分配", "C舱剩余", "C舱缺口",
             "Y舱总机位", "Y舱已分配", "Y舱剩余", "Y舱缺口",
         ]
+
+
+# ── T16: 转机行程 solution 抵达列=末段到达 ─────────────────────────────────
+
+
+def _connecting_case():
+    """上海 LH 客人转机行程:去程 LH733(23:50→07:30 法兰克福)+LH1168(13:15→15:30 里斯本),
+    回程 LH1167(12:35→16:40 法兰克福)+LH732(21:30→15:05 上海)。"""
+    legs = [
+        make_leg("L1", "LH733", origin="上海", destination="法兰克福",
+                 dep="23:50", arr="07:30", airline="LH",
+                 seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 100}),
+        make_leg("L2", "LH1168", origin="法兰克福", destination="里斯本",
+                 dep="13:15", arr="15:30", airline="LH",
+                 seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 80}),
+        make_leg("R1", "LH1167", direction="回程", origin="里斯本",
+                 destination="法兰克福", dep="12:35", arr="16:40", airline="LH",
+                 seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 60}),
+        make_leg("R2", "LH732", direction="回程", origin="法兰克福",
+                 destination="上海", dep="21:30", arr="15:05", airline="LH",
+                 seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 60}),
+    ]
+    ob = make_itinerary("IT-O", "上海", "去程", ["L1", "L2"],
+                        dep="23:50", arr="15:30", airline="LH")
+    rt = make_itinerary("IT-R", "上海", "回程", ["R1", "R2"],
+                        dep="12:35", arr="15:05", airline="LH")
+    pair = make_new_pair("PAIR", "IT-O", "IT-R", port="上海")
+    resources = make_new_resources(
+        [make_person("P1", city="上海")], legs, [ob, rt], [pair]
+    )
+    return resources
+
+
+def test_t16_solution_csv_arrival_is_last_leg_arrival(tmp_path):
+    """转机行程:去程抵达=去程末段到达,回程抵达=回程末段到达;起飞仍取首段。"""
+    resources = _connecting_case()
+    result = solve([], resources, time_limit_sec=15)
+    assert isinstance(result, Solution)
+    path = tmp_path / "solution.csv"
+    write_solution_csv(result, resources, path)
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        row = next(csv.DictReader(handle))
+    assert row["去程航班"] == "LH733"
+    assert row["去程起飞"] == "23:50"
+    assert row["去程抵达"] == "15:30"  # 末段 LH1168 到达里斯本,而非中转 07:30
+    assert row["回程航班"] == "LH1167"
+    assert row["回程起飞"] == "12:35"
+    assert row["回程抵达"] == "15:05"  # 末段 LH732 到达上海,而非中转 16:40
+
+
+def test_t17_solution_csv_direct_flight_arrival_unchanged(tmp_path):
+    """直飞行程首段即末段:去程/回程抵达与原行为一致。"""
+    ob_leg = make_leg("L1", "EK303", dep="08:00", arr="18:00",
+                      seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 100})
+    rt_leg = make_leg("R1", "EK304", direction="回程", dep="09:00", arr="19:00",
+                      seats={"F": 0, "C": 0, "Y": 5}, prices={"Y": 100})
+    ob = make_itinerary("IT-O", "北京", "去程", ["L1"], dep="08:00", arr="18:00")
+    rt = make_itinerary("IT-R", "北京", "回程", ["R1"], dep="09:00", arr="19:00")
+    pair = make_new_pair("PAIR", "IT-O", "IT-R")
+    resources = make_new_resources(
+        [make_person("P1")], [ob_leg, rt_leg], [ob, rt], [pair]
+    )
+    result = solve([], resources, time_limit_sec=15)
+    assert isinstance(result, Solution)
+    path = tmp_path / "solution.csv"
+    write_solution_csv(result, resources, path)
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        row = next(csv.DictReader(handle))
+    assert row["去程起飞"] == "08:00"
+    assert row["去程抵达"] == "18:00"
+    assert row["回程起飞"] == "09:00"
+    assert row["回程抵达"] == "19:00"
+
+
+# ── T18: stats 使用口岸列给出共享段实际载客来源 ────────────────────────────
+
+
+def test_t18_stats_used_ports_column_lists_assignment_ports(tmp_path):
+    """共享物理航段 EK191(挂北京口岸)被广州/杭州/深圳行程载客:
+    使用口岸列列出全部来源口岸;口岸列保持原值;未分配行使用口岸为空。"""
+    shared = make_leg("L-SHARED", "EK191", port="北京", seats={"F": 0, "C": 0, "Y": 30},
+                      shared="PLEG-EK191", source_row=4)
+    unused = make_leg("L-UNUSED", "EK999", port="北京", seats={"F": 0, "C": 0, "Y": 30},
+                      shared="PLEG-EK999", source_row=99)
+    legs = [shared, unused]
+    flights = []
+    pairs = []
+    ports = ["广州", "杭州", "深圳"]
+    for index, port in enumerate(ports):
+        returning = make_leg(
+            f"L-RET-{index}", f"EK{200 + index}", direction="回程", port=port,
+            seats={"F": 0, "C": 0, "Y": 30}, shared=f"PLEG-RET-{index}",
+        )
+        legs.append(returning)
+        pair_flights, pair = _pair_with_shared(
+            f"PAIR-{index}", shared, returning, port=port, index=index
+        )
+        flights.extend(pair_flights)
+        pairs.append(pair)
+    resources = make_new_resources(
+        [make_person(f"P{index:03d}") for index in range(len(ports))],
+        legs, flights, pairs,
+    )
+    assignments = [
+        Assignment(
+            person_id=f"P{index:03d}",
+            flight_pair_id=f"PAIR-{index}",
+            outbound_flight=f"IT-O-PAIR-{index}",
+            return_flight=f"IT-R-PAIR-{index}",
+            cabin="Y",
+            port=ports[index],
+        )
+        for index in range(len(ports))
+    ]
+    solution = Solution(assignments, 0, 0, "OPTIMAL")
+    path = tmp_path / "stats.csv"
+    write_stats_csv(solution, resources, path)
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        rows = list(csv.DictReader(handle))
+    ek191 = next(row for row in rows if row["航班号"] == "EK191")
+    assert ek191["口岸"] == "北京"
+    assert ek191["使用口岸"] == "广州/杭州/深圳"
+    assert int(ek191["Y舱已分配"]) == 3
+    unused_row = next(row for row in rows if row["航班号"] == "EK999")
+    assert unused_row["口岸"] == "北京"
+    assert unused_row["使用口岸"] == ""
+    direct_row = next(row for row in rows if row["航班号"] == "EK200")
+    assert direct_row["使用口岸"] == "广州"
