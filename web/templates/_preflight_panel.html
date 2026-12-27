@@ -24,11 +24,11 @@
   {% if preflight.issues %}
   <div class="table-wrap">
     <table>
-      <thead><tr><th>级别</th><th>代码</th><th>问题</th><th>需要处理</th><th>状态</th>{% if not preflight_readonly %}<th>操作</th>{% endif %}</tr></thead>
+      <thead><tr><th style="white-space:nowrap">级别</th><th>代码</th><th>问题</th><th>需要处理</th><th>状态</th>{% if not preflight_readonly %}<th style="white-space:nowrap;width:1%">操作</th>{% endif %}</tr></thead>
       <tbody>
       {% for issue in preflight.issues %}
         <tr>
-          <td>{{ {'blocking':'阻断','warning':'警告','info':'信息'}.get(issue.severity, issue.severity) }}</td>
+          <td style="white-space:nowrap">{{ {'blocking':'阻断','warning':'警告','info':'信息'}.get(issue.severity, issue.severity) }}</td>
           <td><code style="font-size:0.75rem">{{ issue.code }}</code></td>
           <td>{{ issue.message }}</td>
           <td>{{ issue.resolution }}</td>
@@ -52,7 +52,7 @@
           {% if not preflight_readonly %}
           <td>
             {% if issue.confirmable and not issue.requires_data %}
-            <button type="button" class="btn btn-sm btn-primary" onclick="openPreflightConfirm('{{ issue.issue_id }}')">
+            <button type="button" class="btn btn-sm btn-primary" style="white-space:nowrap" onclick="openPreflightConfirm('{{ issue.issue_id }}')">
               {{ '重新确认' if issue.confirmation_status == 'confirmed' else '确认口径' }}
             </button>
             {% endif %}
