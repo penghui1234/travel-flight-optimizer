@@ -266,6 +266,8 @@ def test_confirm_dialog_page_carries_option_meanings(client, monkeypatch):
         entry = capacity["option_meanings"][value]
         assert _has_cjk(entry["label"]) and _has_cjk(entry["meaning"])
 
-    # 弹窗脚本:下拉项“中文名称（代码）”,下方列表“代码:含义 -- 执行后果”。
-    assert "copy.label + '（' + value + '）'" in html
-    assert "value + '：' + copy.meaning + ' -- ' + copy.consequence" in html
+    # 弹窗脚本:选项渲染为单选卡片(中文名称+含义+后果),提交读取选中卡片。
+    assert "pf-opt-card" in html
+    assert "'<input type=\"radio\" name=\"pfValue\" value=\"' + pfEscape(value) + '\"'" in html
+    assert "后果：' + pfEscape(copy.consequence)" in html
+    assert "document.querySelector('input[name=\"pfValue\"]:checked')" in html

@@ -6,6 +6,13 @@
     #preflight-panel details > summary:hover { background:#f8fafc; }
     #preflight-panel details > summary .fold-arrow { display:inline-block; transition:transform .15s; color:#94a3b8; font-size:0.72rem; }
     #preflight-panel details[open] > summary .fold-arrow { transform:rotate(90deg); }
+    .pf-opt { display:block; cursor:pointer; margin-bottom:8px; }
+    .pf-opt input { display:none; }
+    .pf-opt .pf-opt-card { display:block; position:relative; border:1px solid #e2e8f0; border-radius:8px; padding:8px 12px 8px 34px; background:#fff; }
+    .pf-opt:hover .pf-opt-card { border-color:#c7d2fe; }
+    .pf-opt input:checked + .pf-opt-card { border-color:#6366f1; background:#eef2ff; }
+    .pf-opt .pf-opt-card::before { content:''; position:absolute; left:12px; top:13px; width:12px; height:12px; border-radius:50%; border:2px solid #cbd5e1; background:#fff; box-sizing:border-box; }
+    .pf-opt input:checked + .pf-opt-card::before { border-color:#6366f1; background:#6366f1; box-shadow:inset 0 0 0 2px #fff; }
   </style>
   <h3 style="margin-top:0">数据预检
     <span style="font-size:0.8rem;color:#64748b">
@@ -87,30 +94,31 @@ function openPreflightConfirm(issueId) {
   const issue = PREFLIGHT_ISSUES.find(item => item.issue_id === issueId);
   if (!issue) { toast('预检问题不存在，请刷新后重试'); return; }
   const options = issue.options && issue.options.length ? issue.options : ['other'];
-  const optionHtml = options.map(value => {
+  const cardsHtml = options.map((value, index) => {
     const copy = pfOptionCopy(issue, value);
-    const text = copy.label && copy.label !== value
-      ? copy.label + '（' + value + '）'
-      : value;
-    return '<option value="' + pfEscape(value) + '">' + pfEscape(text) + '</option>';
-  }).join('');
-  const detailHtml = options.map(value => {
-    const copy = pfOptionCopy(issue, value);
-    const detail = copy.meaning
-      ? value + '：' + copy.meaning + ' -- ' + copy.consequence
-      : value;
-    return '<li>' + pfEscape(detail) + '</li>';
+    const title = copy.label && copy.label !== value ? copy.label : value;
+    const codeTag = copy.label && copy.label !== value
+      ? ' <code style="font-size:0.72rem;color:#94a3b8">' + pfEscape(value) + '</code>'
+      : '';
+    const meaning = copy.meaning
+      ? '<span style="display:block;font-size:0.8rem;color:#334155;margin-top:2px">' + pfEscape(copy.meaning) + '</span>'
+      : '';
+    const consequence = copy.consequence
+      ? '<span style="display:block;font-size:0.78rem;color:#64748b;margin-top:2px">后果：' + pfEscape(copy.consequence) + '</span>'
+      : '';
+    return '<label class="pf-opt">' +
+      '<input type="radio" name="pfValue" value="' + pfEscape(value) + '"' + (index === 0 ? ' checked' : '') + '>' +
+      '<span class="pf-opt-card">' +
+        '<span style="font-size:0.86rem;font-weight:600;color:#1e293b">' + pfEscape(title) + '</span>' + codeTag +
+        meaning + consequence +
+      '</span>' +
+    '</label>';
   }).join('');
   openModal(
     '<div class="modal-title">确认预检口径</div>' +
     '<div class="modal-body">' + pfEscape(issue.message) +
       '<br><span style="font-size:0.8rem;color:#64748b">' + pfEscape(issue.resolution) + '</span></div>' +
-    '<div class="modal-field"><label>确认口径</label><select id="pfValue" class="modal-input">' +
-      optionHtml +
-    '</select></div>' +
-    '<div class="modal-field"><ul style="margin:0;padding-left:18px;font-size:0.8rem;color:#475569">' +
-      detailHtml +
-    '</ul></div>' +
+    '<div class="modal-field"><label>确认口径</label>' + cardsHtml + '</div>' +
     '<div class="modal-field"><label>备注（客户/会议纪要）</label>' +
       '<textarea id="pfNote" class="modal-input" rows="3"></textarea></div>' +
     '<div class="modal-btns">' +
@@ -120,7 +128,9 @@ function openPreflightConfirm(issueId) {
   );
 }
 async function submitPreflightConfirm(issueId) {
-  const value = document.getElementById('pfValue').value;
+  const selected = document.querySelector('input[name="pfValue"]:checked');
+  if (!selected) { toast('请选择确认口径'); return; }
+  const value = selected.value;
   const note = document.getElementById('pfNote').value;
   try {
     const response = await fetch('/session/{{ sid }}/preflight/confirm', {
