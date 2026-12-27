@@ -630,9 +630,15 @@ def _list_sessions(user=None):
         meta = _load_s3_json_cached(f"sessions/{sid}/meta.json")
         if not meta or (user is not None and not _session_is_allowed(meta, user)):
             return None
-        meta["step"] = _derive_step(
-            sid, meta, loader=_load_s3_json_cached, exec_status=_exec_status_cached,
-        )
+        try:
+            meta["step"] = _derive_step(
+                sid, meta, loader=_load_s3_json_cached, exec_status=_exec_status_cached,
+            )
+        except (ValueError, TypeError) as exc:
+            # 单个任务的结果产物损坏时只降级该任务，不能拖垮整个工作台。
+            app.logger.warning("session %s result artifact unreadable: %s", sid, exc)
+            meta["step"] = "failed"
+            meta["artifact_error"] = "结果产物无法解析"
         return meta
 
     sessions = []

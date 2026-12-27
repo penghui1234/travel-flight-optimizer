@@ -618,6 +618,45 @@ def test_list_sessions_parallel_and_cached(client, monkeypatch):
     assert calls["meta"] == 5 and calls["exec"] == 5
 
 
+def test_list_sessions_survives_malformed_result_artifact(monkeypatch):
+    """单个任务结果 JSON 损坏时，工作台仍应列出其他任务。"""
+    good_meta = {
+        "session_id": "s-good", "owner_sub": "tester",
+        "step": "finished", "created_at": "2026-01-02T00:00:00+00:00",
+    }
+    bad_meta = {
+        "session_id": "s-bad", "owner_sub": "tester",
+        "step": "solving", "created_at": "2026-01-01T00:00:00+00:00",
+        "execution_arn": "arn:aws:states:cn-north-1:123:execution:s-bad",
+    }
+
+    def _fake_load(key):
+        if key == "sessions/s-good/meta.json":
+            return dict(good_meta)
+        if key == "sessions/s-bad/meta.json":
+            return dict(bad_meta)
+        if key == "sessions/s-bad/solve_result.json":
+            raise json.JSONDecodeError("Expecting ',' delimiter", "doc", 158)
+        return None
+
+    class _S3ListOnly:
+        def list_objects_v2(self, **kwargs):
+            return {"CommonPrefixes": [
+                {"Prefix": "sessions/s-good/"},
+                {"Prefix": "sessions/s-bad/"},
+            ]}
+
+    monkeypatch.setattr(web_app, "s3", _S3ListOnly())
+    monkeypatch.setattr(web_app, "_load_s3_json_cached", _fake_load)
+    monkeypatch.setattr(web_app, "_exec_status_cached", lambda arn: "SUCCEEDED")
+
+    sessions = web_app._list_sessions({"sub": "tester", "role": "user"})
+    assert [item["session_id"] for item in sessions] == ["s-good", "s-bad"]
+    assert sessions[0]["step"] == "finished"
+    assert sessions[1]["step"] == "failed"
+    assert sessions[1]["artifact_error"] == "结果产物无法解析"
+
+
 def test_task_entry_falls_back_when_none_unfinished(client, monkeypatch):
     monkeypatch.setattr(web_app, "_list_sessions", lambda user=None: [
         {"session_id": "s1", "step": "finished"},
