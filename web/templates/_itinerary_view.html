@@ -6,6 +6,9 @@
     #itinerary-plans details > summary:hover { background:#f8fafc; }
     #itinerary-plans details > summary .fold-arrow { display:inline-block; transition:transform .15s; color:#94a3b8; font-size:0.72rem; }
     #itinerary-plans details[open] > summary .fold-arrow { transform:rotate(90deg); }
+    /* 航段表不被容器挤压:内容超宽时横向滚动,单元格不折行 */
+    #itinerary-plans .table-wrap { overflow-x:auto; }
+    #itinerary-plans .table-wrap th, #itinerary-plans .table-wrap td { white-space:nowrap; }
   </style>
   <h3 style="margin-top:0">方案与航段
     <span style="font-size:0.8rem;color:#64748b">
