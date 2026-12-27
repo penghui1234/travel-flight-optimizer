@@ -305,9 +305,19 @@ def test_resource_page_shows_plans_segments_and_preflight(client, monkeypatch):
     assert "数据预检" in html
     assert "转机时间标注 1h55m" in html
     assert "确认口径" in html
-    assert "仅使用客户提供的航班计划（允许转机）（推荐）" in html
-    assert "有价格才算成本，否则不优化成本（推荐）" in html
-    assert "缺价行程不按 0 元参与比较" in html
+    # 选项中文说明由后端随 issue JSON(option_meanings)下发。
+    issues = json.loads(
+        html.split("const PREFLIGHT_ISSUES = ", 1)[1].split(";\n", 1)[0]
+    )
+    price = next(item for item in issues if item["code"] == "price_incomplete")
+    price_copy = price["option_meanings"]["solve_without_cost_objective"]
+    assert price_copy["label"] == "有价格才算成本,否则不优化成本（推荐）"
+    assert "缺价行程不按 0 元参与比较" in price_copy["meaning"]
+    transfer = next(
+        item for item in issues if item["code"] == "transfer_time_mismatch"
+    )
+    assert transfer["option_meanings"]["use_annotated_transfer_time"]["meaning"]
+    assert "option_meanings" in html
     assert f"fetch('/session/{SID}/preflight/confirm'" in html
     assert f"fetch('/api/session/{SID}/preflight/confirm'" not in html
 
