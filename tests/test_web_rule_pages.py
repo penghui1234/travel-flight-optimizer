@@ -747,6 +747,8 @@ def test_result_page_renders_assignments_table(client, monkeypatch):
     assert "完成任务".encode() in resp.data
     assert b"return confirm(" not in resp.data
     assert "返回工作台".encode() in resp.data
+    # 无 people_llm 数据时不显示总人数卡
+    assert "总人数（数据源）".encode() not in resp.data
 
 
 def test_result_page_paginates_assignments(client, monkeypatch):

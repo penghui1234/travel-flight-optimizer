@@ -556,6 +556,7 @@ def test_result_page_shows_csv_segments_without_panels(client, monkeypatch):
         f"sessions/{SID}/resources.json": resources,
         f"sessions/{SID}/preflight_report.json": report,
         f"sessions/{SID}/review_decision.json": {"task_token": "fake-token"},
+        f"sessions/{SID}/people_llm.json": [{"id": "P001"}, {"id": "P002"}, {"id": "P003"}],
     }
 
     class _S3ResultStub:
@@ -575,6 +576,8 @@ def test_result_page_shows_csv_segments_without_panels(client, monkeypatch):
     assert "去程航段" in html and "回程航段" in html
     assert "EK191 2026-05-23 北京→迪拜" in html
     assert "未知" in html  # 成本不完整不显示 0 元
+    # 数据源总人数统计卡
+    assert "总人数（数据源）" in html
 
 
 def test_real_fixture_new_format_projection_counts():

@@ -1296,6 +1296,9 @@ def result(sid):
     total_pages = (total_persons + page_size - 1) // page_size if total_persons else 0
     if total_pages and page > total_pages:
         return redirect(url_for("result", sid=sid, page=total_pages))
+    # 数据源总人数(提取产物 people_llm.json 行数),统计卡展示用;缺失时不展示
+    people_llm = _load_s3_json(f"sessions/{sid}/people_llm.json")
+    total_source_persons = len(people_llm) if isinstance(people_llm, list) else 0
     # 未适配规则人工跟进清单(审核阶段落盘;无清单时为空,卡片不展示)
     followups = (_load_s3_json(f"sessions/{sid}/manual_followups.json") or {}).get("rules", [])
     preflight = _preflight_state(sid)
@@ -1305,6 +1308,7 @@ def result(sid):
     return render_template("result.html", sid=sid, result=solve_result,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
+                           total_source_persons=total_source_persons,
                            page=page, page_size=page_size, total_pages=total_pages,
                            preflight=preflight,
                            itinerary_view=itinerary_view,

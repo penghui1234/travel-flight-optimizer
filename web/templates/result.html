@@ -37,6 +37,12 @@ tbody tr:hover { background: #f8fafc; }
   <h2>航班分配已完成</h2>
   <p style="font-size:0.85rem;color:#64748b;margin-top:4px">任务编号 <code>{{ sid }}</code></p>
   <div class="stat-row">
+    {% if total_source_persons %}
+    <div class="stat">
+      <div class="num">{{ total_source_persons }}</div>
+      <div class="lbl">总人数（数据源）</div>
+    </div>
+    {% endif %}
     <div class="stat good">
       <div class="num">{{ result.num_assigned }}{% if total_persons %}/{{ total_persons }}{% endif %}</div>
       <div class="lbl">已安排人数</div>
