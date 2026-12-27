@@ -32,7 +32,8 @@
         <span style="font-size:0.78rem;color:#475569">回程 {{ plan.return|map(attribute='flight_no')|join(' → ') }}</span>
         {% if legs_all %}<span style="font-size:0.74rem;color:#94a3b8">{{ legs_all|map(attribute='date')|min }} ~ {{ legs_all|map(attribute='date')|max }}</span>{% endif %}
         {% if plan.source_rows %}<span style="font-size:0.74rem;color:#94a3b8">源行 {{ plan.source_rows|join('、') }}</span>{% endif %}
-        {% if plan.issues %}<span style="font-size:0.74rem;color:#b45309">&#9888; {{ plan.issues|length }} 项待核</span>{% endif %}
+        {% set pending_issues = plan.issues | selectattr('confirmation_status', 'ne', 'confirmed') | list %}
+        {% if pending_issues %}<span style="font-size:0.74rem;color:#b45309">&#9888; {{ pending_issues|length }} 项待核</span>{% endif %}
       </summary>
       <div style="padding:0 12px 10px">
         <div class="table-wrap" style="margin:0">
