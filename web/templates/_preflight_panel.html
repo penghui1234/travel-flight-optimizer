@@ -43,6 +43,8 @@
               <span style="color:#92400e">旧确认已失效</span>
             {% elif issue.requires_data %}
               <span style="color:#991b1b">需补数据，不能仅靠确认放行</span>
+            {% elif not issue.confirmable %}
+              <span style="color:#64748b">无需确认</span>
             {% else %}
               <span style="color:#991b1b">待确认</span>
             {% endif %}
