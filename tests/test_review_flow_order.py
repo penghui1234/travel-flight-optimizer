@@ -24,3 +24,13 @@ def test_session_steps_show_resources_before_constraints():
         template = handle.read()
 
     assert template.index("2. 资源确认") < template.index("3. 规则审核")
+
+
+def test_save_solve_status_closes_cost_optimization_string():
+    """成功求解写回的 JSON 不得因 cost_optimization 缺引号而损坏。"""
+    path = os.path.join(ROOT, "stepfunctions", "state-machine.json")
+    with open(path, encoding="utf-8") as handle:
+        states = json.load(handle)["States"]
+
+    body = states["SaveSolveStatus"]["Arguments"]["Body"]
+    assert '& $costOptimization & "' + chr(92) + '",' in body

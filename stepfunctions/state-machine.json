@@ -208,7 +208,7 @@
       "Arguments": {
         "Bucket": "__BUCKET__",
         "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
-        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $string($costScore) & \",\\\"cost_complete\\\":\" & $string($costComplete) & \",\\\"cost_optimization\\\":\\\"\" & $costOptimization & \",\\\"cost_reason\\\":\\\"\" & $costReason & \"}\" %}",
+        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $string($costScore) & \",\\\"cost_complete\\\":\" & $string($costComplete) & \",\\\"cost_optimization\\\":\\\"\" & $costOptimization & \"\\\",\\\"cost_reason\\\":\\\"\" & $costReason & \"}\" %}",
         "ContentType": "application/json"
       },
       "Next": "WaitForReviewDecision"
