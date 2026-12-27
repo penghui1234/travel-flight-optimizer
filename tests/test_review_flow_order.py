@@ -34,3 +34,4 @@ def test_save_solve_status_closes_cost_optimization_string():
 
     body = states["SaveSolveStatus"]["Arguments"]["Body"]
     assert '& $costOptimization & "' + chr(92) + '",' in body
+    assert '& $costReason & ' + chr(34) + chr(92) + chr(34) + '}' + chr(34) in body
