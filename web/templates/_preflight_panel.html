@@ -65,38 +65,14 @@
 </div>
 <script>
 const PREFLIGHT_ISSUES = {{ preflight.issues | tojson }};
-const PREFLIGHT_OPTION_COPY = {
-  direct_only_conflict: {
-    provided_plan_only: {
-      label: '仅使用客户提供的航班计划（允许转机）（推荐）',
-      consequence: '保留客户提供的多航段转机方案，不额外引入其他航班。'
-    },
-    direct_only_no_transfer: {
-      label: '不可转机',
-      consequence: '排除所有多航段方案；如果客户计划全部为转机，将无人可分配。'
-    }
-  },
-  price_incomplete: {
-    solve_without_cost_objective: {
-      label: '有价格才算成本，否则不优化成本（推荐）',
-      consequence: '缺价行程不按 0 元参与比较，不输出“成本最优”，仍可完成航班分配。'
-    },
-    provide_prices: {
-      label: '补齐价格后再按成本优化',
-      consequence: '价格不完整时不构造部分成本目标，也不会宣称成本最优。'
-    }
-  }
-};
 function pfEscape(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g,
     c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 function pfOptionCopy(issue, value) {
-  const scoped = PREFLIGHT_OPTION_COPY[issue.code] || {};
-  return scoped[value] || {
-    label: value,
-    consequence: '请先在备注中明确该口径的执行后果。'
-  };
+  // 选项中文说明由后端随 issue JSON 下发;未定义的选项回退显示代码本身。
+  const scoped = issue.option_meanings || {};
+  return scoped[value] || {label: value, meaning: '', consequence: ''};
 }
 function openPreflightConfirm(issueId) {
   const issue = PREFLIGHT_ISSUES.find(item => item.issue_id === issueId);
@@ -104,11 +80,17 @@ function openPreflightConfirm(issueId) {
   const options = issue.options && issue.options.length ? issue.options : ['other'];
   const optionHtml = options.map(value => {
     const copy = pfOptionCopy(issue, value);
-    return '<option value="' + pfEscape(value) + '">' + pfEscape(copy.label) + '</option>';
+    const text = copy.label && copy.label !== value
+      ? copy.label + '（' + value + '）'
+      : value;
+    return '<option value="' + pfEscape(value) + '">' + pfEscape(text) + '</option>';
   }).join('');
   const detailHtml = options.map(value => {
     const copy = pfOptionCopy(issue, value);
-    return '<li><b>' + pfEscape(copy.label) + '</b>：' + pfEscape(copy.consequence) + '</li>';
+    const detail = copy.meaning
+      ? value + '：' + copy.meaning + ' -- ' + copy.consequence
+      : value;
+    return '<li>' + pfEscape(detail) + '</li>';
   }).join('');
   openModal(
     '<div class="modal-title">确认预检口径</div>' +

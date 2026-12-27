@@ -1,4 +1,4 @@
-# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+﻿# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
 """结构/语义预检、版本化确认记录与服务端求解门禁(阶段一)。
@@ -56,6 +56,190 @@ SAFE_GATE_OPTION_ORDER = {
 }
 
 
+# 门禁确认选项的中文说明(展示层,不改业务口径)。
+# 随评估后的 issue JSON 下发给页面:下拉项显示“中文名称（代码）”,
+# 弹窗下方列表显示“代码:含义 -- 执行后果”。未定义的选项值回退显示代码本身。
+GATE_OPTION_MEANINGS: dict[str, dict[str, dict[str, str]]] = {
+    "capacity_basis_unconfirmed": {
+        "total_only": {
+            "label": "仅按总承运人数",
+            "meaning": "可用机位=总承运人数;忽略已预订团位和计划追加机位",
+            "consequence": "可能高估运力,实际剩余机位不足时会出现超分",
+        },
+        "total_minus_reserved": {
+            "label": "总承运减去已预订",
+            "meaning": "可用机位=总承运人数−已预订团位;不计计划追加机位",
+            "consequence": "可能低估运力,部分人员无法分配到更优方案",
+        },
+        "total_minus_reserved_plus_extra": {
+            "label": "总承运−已预订+计划追加（当前客户确认口径）",
+            "meaning": "可用机位=总承运人数−已预订团位+计划追加机位",
+            "consequence": "按客户已确认口径执行,运力估计居中",
+        },
+        "total_plus_extra": {
+            "label": "总承运加计划追加",
+            "meaning": "可用机位=总承运人数+计划追加机位;不扣已预订团位",
+            "consequence": "已预订团位被重复计入可用运力,高估风险最大",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义可用运力公式",
+            "consequence": "在备注中写明自定义公式,按备注口径执行并留痕",
+        },
+    },
+    "capacity_flex_scope_unconfirmed": {
+        "multi_airline_only": {
+            "label": "仅限同口岸同批次多航司（当前口径）",
+            "meaning": "机位弹性仅在同一口岸、同一批次且存在多家航司时适用,"
+            "最多接受 10 个机位缺口",
+            "consequence": "适用范围最窄,其余场景不执行机位弹性规则",
+        },
+        "all_same_port_batch": {
+            "label": "同口岸同批次航班都允许",
+            "meaning": "同一口岸同一批次内的航班都适用机位弹性,不要求多航司",
+            "consequence": "弹性适用范围扩大,可能超出规则原文口径",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义机位弹性适用范围",
+            "consequence": "在备注中写明适用范围,按备注口径执行并留痕",
+        },
+    },
+    "direct_only_conflict": {
+        "provided_plan_only": {
+            "label": "仅使用客户提供的航班计划（允许转机）（推荐）",
+            "meaning": "“直航”理解为只使用给定航班计划,允许计划内多航段转机",
+            "consequence": "保留客户提供的多航段转机方案,不额外引入其他航班",
+        },
+        "direct_only_no_transfer": {
+            "label": "不可转机",
+            "meaning": "“直航”理解为不允许任何转机,只接受单航段直飞方案",
+            "consequence": "排除所有多航段方案;需客户重新提供直飞数据,"
+            "否则无人可分配",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义“直航”解释",
+            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+        },
+    },
+    "flight_date_outside_person_window": {
+        "correct_flight_dates": {
+            "label": "以人员窗口为准,修正航班日期",
+            "meaning": "人员规定抵达/离开日期为准,航班日期改按人员窗口口径"
+            "（当前数据即航班日期改为 2027）",
+            "consequence": "按修正后的航班日期执行,需同步修正航班数据源",
+        },
+        "correct_person_dates": {
+            "label": "以航班日期为准,修正人员日期",
+            "meaning": "航班日期为准,人员规定抵达/离开日期改按航班口径"
+            "（当前数据即人员日期改为 2026）",
+            "consequence": "按修正后的人员窗口执行,需同步修正人员数据源",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义日期口径",
+            "consequence": "在备注中写明日期口径,按备注口径执行并留痕",
+        },
+    },
+    "shared_leg_terminal_conflict": {
+        "same_physical_flight": {
+            "label": "同一物理航班",
+            "meaning": "航站楼差异视为数据噪声,来源行归并为同一物理航班",
+            "consequence": "合并后按一次物理运力计算,两个来源行共享机位",
+        },
+        "different_physical_flights": {
+            "label": "按不同航班处理",
+            "meaning": "来源行不归并,按两个不同航班分别计算",
+            "consequence": "运力按两个航班分别占用,机位可能被重复计算",
+        },
+    },
+    "time_window_basis_unconfirmed": {
+        "final_destination_arrival_and_origin_departure": {
+            "label": "去程按最终目的地抵达、回程按目的地始发（当前口径）",
+            "meaning": "时间窗只看去程最终目的地抵达时间与回程目的地始发时间",
+            "consequence": "中间航段服务日落在窗口外不阻断,仅作证据保留",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义时间窗口径",
+            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+        },
+    },
+    "price_incomplete": {
+        "solve_without_cost_objective": {
+            "label": "有价格才算成本,否则不优化成本（推荐）",
+            "meaning": "缺价行程不按 0 元参与比较,只完成航班分配",
+            "consequence": "不输出“成本最优”结论;成本得分只覆盖有价格的行程",
+        },
+        "provide_prices": {
+            "label": "补齐票价税费后重传",
+            "meaning": "补齐票价/税费数据后重新上传并重新预检",
+            "consequence": "价格不完整时不构造部分成本目标,也不会宣称成本最优",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义缺价处理口径",
+            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+        },
+    },
+    "transfer_time_mismatch": {
+        "use_annotated_transfer_time": {
+            "label": "采用文件标注的转机时间",
+            "meaning": "保留原文件标注值作为航段衔接耗时",
+            "consequence": "标注与时刻差不一致的风险由客户确认承担,不自动改值",
+        },
+        "use_schedule_time": {
+            "label": "采用航班时刻差",
+            "meaning": "按前后航段抵离时刻计算实际转机时间",
+            "consequence": "以时刻表为准执行衔接约束,标注值仅作证据保留",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义转机时间口径",
+            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+        },
+    },
+    "nearest_port_basis_missing": {
+        "provide_store_city": {
+            "label": "补充店铺城市数据",
+            "meaning": "提供店铺城市与距离口径后按最近口岸规则执行",
+            "consequence": "需补充数据重新上传,最近口岸规则恢复执行",
+        },
+        "use_home_city": {
+            "label": "改用属地城市",
+            "meaning": "以人员属地城市替代店铺城市计算最近口岸",
+            "consequence": "按属地城市口径执行,可能与实际店铺分布不一致",
+        },
+        "use_connection_metric": {
+            "label": "改用联程指标",
+            "meaning": "以国内联程数据近似度量人员到各口岸的便利度",
+            "consequence": "依赖联程数据质量,无联程数据的城市无法排序",
+        },
+        "other": {
+            "label": "其他口径",
+            "meaning": "自定义最近口岸口径",
+            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+        },
+    },
+}
+
+
+def gate_option_meanings(
+    code: str, options: list[str]
+) -> dict[str, dict[str, str]]:
+    """返回门禁每个确认选项的中文说明;未定义的选项值回退为代码本身。"""
+    scoped = GATE_OPTION_MEANINGS.get(str(code), {})
+    meanings: dict[str, dict[str, str]] = {}
+    for value in options:
+        entry = scoped.get(value)
+        if entry:
+            meanings[value] = dict(entry)
+        else:
+            meanings[value] = {"label": value, "meaning": "", "consequence": ""}
+    return meanings
+
+
 def _preferred_gate_options(code: str, options: list[str]) -> list[str]:
     """按安全顺序排列选项，未知值保留在末尾，不能静默删除。"""
     preferred = SAFE_GATE_OPTION_ORDER.get(code)
@@ -82,6 +266,7 @@ def _normalise_gate_issue(issue: dict[str, Any]) -> dict[str, Any]:
     options = _gate_options(issue)
     if options:
         issue["options"] = _preferred_gate_options(code, options)
+        issue["option_meanings"] = gate_option_meanings(code, issue["options"])
     return issue
 
 
