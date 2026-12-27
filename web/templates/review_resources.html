@@ -148,19 +148,19 @@ tbody tr:hover { background: #f8fafc; }
             <th>日期</th>
             <th>起飞时间</th>
             <th>到达时间</th>
-            <th>舱位</th>
+            <th>航司</th>
           </tr>
         </thead>
         <tbody>
           {% for f in r.flight %}
           <tr>
             <td><strong>{{ f.id }}</strong></td>
-            <td>{{ f.get('attrs', {}).get('出发地', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('出发地') or f.get('attrs', {}).get('始发地') or f.get('attrs', {}).get('出发', '') }}</td>
             <td>{{ f.get('attrs', {}).get('目的地', '') }}</td>
             <td>{{ f.get('attrs', {}).get('日期', '') }}</td>
             <td>{{ f.get('attrs', {}).get('起飞时间', '') }}</td>
             <td>{{ f.get('attrs', {}).get('到达时间', '') }}</td>
-            <td>{{ f.get('attrs', {}).get('航司', '') }}</td>
+            <td>{{ f.get('attrs', {}).get('航司') or (f.get('attrs', {}).get('航司集合') or []) | join('/') }}</td>
           </tr>
           {% endfor %}
         </tbody>
