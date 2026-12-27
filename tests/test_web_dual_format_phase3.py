@@ -322,6 +322,30 @@ def test_resource_page_shows_plans_segments_and_preflight(client, monkeypatch):
     assert f"fetch('/api/session/{SID}/preflight/confirm'" not in html
 
 
+def test_resource_page_airline_tab_shows_chinese_name(client, monkeypatch):
+    """航司 Tab 展示代码 + 中文名称 + 是否廉航,名称缺失时回退航空公司名称。"""
+    resources = _itinerary_resources()
+    resources["resources"]["airline"] = [
+        {"id": "TP", "attrs": {"名称": "葡萄牙航空", "是否廉航": None, "is_lcc": None}},
+        {"id": "CA", "attrs": {"航空公司名称": "中国国际航空", "is_lcc": False}},
+    ]
+    objects = {
+        f"sessions/{SID}/review_resources.json": {"task_token": "fake-token"},
+        f"sessions/{SID}/people_llm.json": [],
+        f"sessions/{SID}/flights_llm.json": {"flights": [], "flight_pairs": []},
+        f"sessions/{SID}/connections_llm.json": {"connections": []},
+        f"sessions/{SID}/lcc_llm.json": [],
+        f"sessions/{SID}/resources.json": resources,
+    }
+    _install_objects(monkeypatch, objects, {})
+    resp = client.get(f"/session/{SID}/review/resources")
+    assert resp.status_code == 200
+    html = resp.data.decode("utf-8")
+    assert "航司名称" in html
+    assert "葡萄牙航空" in html
+    assert "中国国际航空" in html
+
+
 def test_preflight_confirm_page_route_uses_cookie_session(client, monkeypatch):
     report = _report(with_data_blocker=False)
     issue_id = "price_incomplete:price1"
