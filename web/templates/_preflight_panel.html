@@ -1,8 +1,20 @@
 {% if preflight %}
 <div class="card" style="border:1px solid {% if preflight.gate_can_pass %}#86efac{% else %}#fca5a5{% endif %};margin-bottom:18px" id="preflight-panel">
+  <style>
+    #preflight-panel details > summary { list-style:none; }
+    #preflight-panel details > summary::-webkit-details-marker { display:none; }
+    #preflight-panel details > summary:hover { background:#f8fafc; }
+    #preflight-panel details > summary .fold-arrow { display:inline-block; transition:transform .15s; color:#94a3b8; font-size:0.72rem; }
+    #preflight-panel details[open] > summary .fold-arrow { transform:rotate(90deg); }
+  </style>
   <h3 style="margin-top:0">数据预检
     <span style="font-size:0.8rem;color:#64748b">
       文件版本 {{ preflight.file_version }}{% if preflight.stale %}（旧确认已失效）{% endif %}
+    </span>
+    <span style="float:right;font-size:0.78rem;font-weight:normal">
+      <a href="#" onclick="document.querySelectorAll('#preflight-panel details').forEach(function(d){d.open=true});return false">全部展开</a>
+      ·
+      <a href="#" onclick="document.querySelectorAll('#preflight-panel details').forEach(function(d){d.open=false});return false">全部收起</a>
     </span>
   </h3>
   <p style="font-size:0.85rem">
@@ -22,47 +34,42 @@
   </p>
   {% endif %}
   {% if preflight.issues %}
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th style="white-space:nowrap">级别</th><th>代码</th><th>问题</th><th>需要处理</th><th>状态</th>{% if not preflight_readonly %}<th style="white-space:nowrap;width:1%">操作</th>{% endif %}</tr></thead>
-      <tbody>
-      {% for issue in preflight.issues %}
-        <tr>
-          <td style="white-space:nowrap">{{ {'blocking':'阻断','warning':'警告','info':'信息'}.get(issue.severity, issue.severity) }}</td>
-          <td><code style="font-size:0.75rem">{{ issue.code }}</code></td>
-          <td>{{ issue.message }}</td>
-          <td>{{ issue.resolution }}</td>
-          <td>
-            {% if issue.confirmation_status == 'confirmed' %}
-              <span style="color:#166534">已确认</span><br>
-              <span style="font-size:0.74rem;color:#64748b">
-                {{ issue.confirmation.value }} · {{ issue.confirmation.confirmed_by }}<br>
-                {{ issue.confirmation.confirmed_at }}{% if issue.confirmation.note %} · {{ issue.confirmation.note }}{% endif %}
-              </span>
-            {% elif issue.confirmation_status == 'stale' %}
-              <span style="color:#92400e">旧确认已失效</span>
-            {% elif issue.requires_data %}
-              <span style="color:#991b1b">需补数据，不能仅靠确认放行</span>
-            {% elif not issue.confirmable %}
-              <span style="color:#64748b">无需确认</span>
-            {% else %}
-              <span style="color:#991b1b">待确认</span>
-            {% endif %}
-          </td>
-          {% if not preflight_readonly %}
-          <td>
-            {% if issue.confirmable and not issue.requires_data %}
-            <button type="button" class="btn btn-sm btn-primary" style="white-space:nowrap" onclick="openPreflightConfirm('{{ issue.issue_id }}')">
-              {{ '重新确认' if issue.confirmation_status == 'confirmed' else '确认口径' }}
-            </button>
-            {% endif %}
-          </td>
-          {% endif %}
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  {% for issue in preflight.issues %}
+  {% set sev = {'blocking':('阻断','#fee2e2','#991b1b'),'warning':('警告','#fef3c7','#92400e'),'info':('信息','#f1f5f9','#64748b')}.get(issue.severity, (issue.severity,'#f1f5f9','#64748b')) %}
+  <details style="border:1px solid #e2e8f0;border-radius:8px;margin-bottom:6px;background:#fff">
+    <summary style="cursor:pointer;padding:7px 12px;display:flex;gap:10px;align-items:center;border-radius:8px">
+      <span class="fold-arrow">&#9654;</span>
+      <span style="flex:0 0 auto;font-size:0.74rem;padding:1px 7px;border-radius:4px;background:{{ sev[1] }};color:{{ sev[2] }};white-space:nowrap">{{ sev[0] }}</span>
+      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.85rem">{{ issue.message }}</span>
+      {% if issue.confirmation_status == 'confirmed' %}
+        <span style="flex:0 0 auto;font-size:0.8rem;color:#166534;white-space:nowrap">已确认</span>
+      {% elif issue.confirmation_status == 'stale' %}
+        <span style="flex:0 0 auto;font-size:0.8rem;color:#92400e;white-space:nowrap">旧确认已失效</span>
+      {% elif issue.requires_data %}
+        <span style="flex:0 0 auto;font-size:0.8rem;color:#991b1b;white-space:nowrap">需补数据</span>
+      {% elif not issue.confirmable %}
+        <span style="flex:0 0 auto;font-size:0.8rem;color:#64748b;white-space:nowrap">无需确认</span>
+      {% else %}
+        <span style="flex:0 0 auto;font-size:0.8rem;color:#991b1b;white-space:nowrap">待确认</span>
+      {% endif %}
+      {% if not preflight_readonly and issue.confirmable and not issue.requires_data %}
+      <button type="button" class="btn btn-sm btn-primary" style="white-space:nowrap" onclick="event.stopPropagation();openPreflightConfirm('{{ issue.issue_id }}')">
+        {{ '重新确认' if issue.confirmation_status == 'confirmed' else '确认口径' }}
+      </button>
+      {% endif %}
+    </summary>
+    <div style="padding:2px 12px 10px 34px;font-size:0.82rem;color:#334155">
+      <div style="margin-bottom:4px"><code style="font-size:0.75rem;color:#64748b">{{ issue.code }}</code></div>
+      <div style="margin-bottom:4px"><b>问题：</b>{{ issue.message }}</div>
+      <div style="margin-bottom:4px"><b>需要处理：</b>{{ issue.resolution }}</div>
+      {% if issue.confirmation_status == 'confirmed' %}
+      <div style="font-size:0.78rem;color:#64748b">
+        <b>确认记录：</b>{{ issue.confirmation.value }} · {{ issue.confirmation.confirmed_by }} · {{ issue.confirmation.confirmed_at }}{% if issue.confirmation.note %} · {{ issue.confirmation.note }}{% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
   {% endif %}
 </div>
 <script>
