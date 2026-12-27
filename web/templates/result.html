@@ -32,12 +32,6 @@ tbody tr:hover { background: #f8fafc; }
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
 
-{% if is_new_format %}
-{% set preflight_readonly = true %}
-{% include "_preflight_panel.html" %}
-{% include "_itinerary_view.html" %}
-{% endif %}
-
 {% if not infeasible %}
 <div class="card">
   <h2>航班分配已完成</h2>
