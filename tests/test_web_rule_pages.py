@@ -748,6 +748,59 @@ def test_result_page_renders_assignments_table(client, monkeypatch):
     assert b"return confirm(" not in resp.data
     assert "返回工作台".encode() in resp.data
 
+
+def test_result_page_paginates_assignments(client, monkeypatch):
+    """结果明细分页:每页 50 条,页码越界收敛到最后一页。"""
+    header = "人员ID,口岸,舱位,去程航班,去程票价,去程税费,回程航班,回程票价,回程税费\n"
+    body = "".join(
+        f"P{i:03d},北京,Y,CA1000,1200,90,CA2000,1200,90\n" for i in range(1, 121)
+    )
+    objects = {
+        f"sessions/{SID}/solve_result.json": {
+            "status": "OPTIMAL", "num_assigned": 120,
+            "convenience_score": 0, "cost_score": 0,
+        },
+        f"sessions/{SID}/review_decision.json": {"task_token": "fake-token"},
+    }
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+
+    class _S3ResultStub:
+        def get_object(self, **kwargs):
+            return {"Body": io.BytesIO((header + body).encode("utf-8"))}
+
+    monkeypatch.setattr(web_app, "s3", _S3ResultStub())
+
+    # 第 1 页:P001-P050
+    resp = client.get(f"/session/{SID}/result")
+    assert resp.status_code == 200
+    assert "P001".encode() in resp.data
+    assert "P050".encode() in resp.data
+    assert "P051".encode() not in resp.data
+    assert "第 1 / 3 页".encode() in resp.data
+    assert "仅展示前".encode() not in resp.data
+
+    # 第 2 页:P051-P100
+    resp = client.get(f"/session/{SID}/result?page=2")
+    assert resp.status_code == 200
+    assert "P051".encode() in resp.data
+    assert "P100".encode() in resp.data
+    assert "P001".encode() not in resp.data
+    assert "P101".encode() not in resp.data
+    assert "第 2 / 3 页".encode() in resp.data
+
+    # 第 3 页:P101-P120
+    resp = client.get(f"/session/{SID}/result?page=3")
+    assert resp.status_code == 200
+    assert "P101".encode() in resp.data
+    assert "P120".encode() in resp.data
+    assert "P100".encode() not in resp.data
+    assert "第 3 / 3 页".encode() in resp.data
+
+    # 页码越界重定向到最后一页
+    resp = client.get(f"/session/{SID}/result?page=9")
+    assert resp.status_code == 302
+    assert "page=3" in resp.headers["Location"]
+
 SID = "testsid01"
 
 

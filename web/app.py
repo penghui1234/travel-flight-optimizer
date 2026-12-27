@@ -1223,10 +1223,10 @@ def review_resources(sid):
                            active_page="task")
 
 
-def _load_solution_rows(sid, limit=200):
+def _load_solution_rows(sid, offset=0, limit=50):
     """解析 solution.csv 为结果页明细行(原型结果页表格)。
 
-    返回 (rows, total):rows 最多 limit 条;total 为 CSV 总人数。
+    返回 (rows, total):rows 为第 offset 条起的最多 limit 条;total 为 CSV 总人数。
     CSV 不存在或解析失败时返回 ([], 0),页面退化为仅统计卡。
     """
     try:
@@ -1238,7 +1238,7 @@ def _load_solution_rows(sid, limit=200):
     total = 0
     for rec in csv.DictReader(io.StringIO(text)):
         total += 1
-        if len(rows) >= limit:
+        if total <= offset or len(rows) >= limit:
             continue
         raw_total = rec.get("总费用")
         cost_complete = rec.get("成本完整", "true") != "false"
@@ -1286,8 +1286,16 @@ def result(sid):
     can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
     assignments: list = []
     total_persons = 0
+    # 结果明细分页:每页 50 条,超出范围页码收敛到最后一页
+    page = max(request.args.get("page", 1, type=int) or 1, 1)
+    page_size = 50
     if solve_result.get("status") != "INFEASIBLE":
-        assignments, total_persons = _load_solution_rows(sid)
+        assignments, total_persons = _load_solution_rows(
+            sid, offset=(page - 1) * page_size, limit=page_size
+        )
+    total_pages = (total_persons + page_size - 1) // page_size if total_persons else 0
+    if total_pages and page > total_pages:
+        return redirect(url_for("result", sid=sid, page=total_pages))
     # 未适配规则人工跟进清单(审核阶段落盘;无清单时为空,卡片不展示)
     followups = (_load_s3_json(f"sessions/{sid}/manual_followups.json") or {}).get("rules", [])
     preflight = _preflight_state(sid)
@@ -1297,6 +1305,7 @@ def result(sid):
     return render_template("result.html", sid=sid, result=solve_result,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
+                           page=page, page_size=page_size, total_pages=total_pages,
                            preflight=preflight,
                            itinerary_view=itinerary_view,
                            is_new_format=bool(preflight) or itinerary_view["is_itinerary"],

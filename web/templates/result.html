@@ -18,6 +18,16 @@ tbody tr:hover { background: #f8fafc; }
 .chip { display: inline-flex; align-items: center; font-size: 0.72rem; line-height: 1;
         padding: 4px 9px; border-radius: 99px; border: 1px solid #fecaca;
         background: #fef2f2; color: #b91c1c; white-space: nowrap; }
+/* 结果明细分页条 */
+.pager { display: flex; align-items: center; gap: 10px; margin-top: 12px;
+         font-size: 0.82rem; color: #64748b; flex-wrap: wrap; }
+.pager .pager-info { white-space: nowrap; }
+.pager a.pager-btn { display: inline-block; padding: 5px 14px; border-radius: 7px;
+         border: 1px solid #e2e8f0; background: #fff; color: #2563eb;
+         font-size: 0.82rem; text-decoration: none; white-space: nowrap; }
+.pager a.pager-btn:hover { border-color: #2563eb; }
+.pager a.pager-btn.disabled { color: #cbd5e1; border-color: #f1f5f9;
+         pointer-events: none; background: #f8fafc; }
 {% endblock %}
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
@@ -89,8 +99,12 @@ tbody tr:hover { background: #f8fafc; }
       </tbody>
     </table>
   </div>
-  {% if total_persons > assignments|length %}
-  <p style="font-size:0.76rem;color:#94a3b8;margin-top:8px">仅展示前 {{ assignments|length }} 条，完整结果请下载分配明细。</p>
+  {% if total_pages and total_pages > 1 %}
+  <div class="pager">
+    <span class="pager-info">共 {{ total_persons }} 条 · 第 {{ page }} / {{ total_pages }} 页 · 每页 {{ page_size }} 条</span>
+    <a class="pager-btn{% if page <= 1 %} disabled{% endif %}" href="?page={{ page - 1 }}">上一页</a>
+    <a class="pager-btn{% if page >= total_pages %} disabled{% endif %}" href="?page={{ page + 1 }}">下一页</a>
+  </div>
   {% endif %}
   {% endif %}
 
