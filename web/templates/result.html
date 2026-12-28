@@ -90,9 +90,9 @@ tbody tr:hover { background: #f8fafc; }
           {% if is_new_format %}<td>{{ a.plan_index }}</td>{% endif %}
           <td>{{ a.cabin }}</td>
           <td>{{ a.outbound }}</td>
-          {% if is_new_format %}<td style="font-size:0.78rem">{{ a.outbound_legs }}</td>{% endif %}
+          {% if is_new_format %}<td style="font-size:0.78rem;white-space:nowrap" title="{{ a.outbound_legs }}">{% for seg in a.outbound_legs_display %}{{ seg }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>{% endif %}
           <td>{{ a.return }}</td>
-          {% if is_new_format %}<td style="font-size:0.78rem">{{ a.return_legs }}</td><td>{{ a.airlines }}</td>{% endif %}
+          {% if is_new_format %}<td style="font-size:0.78rem;white-space:nowrap" title="{{ a.return_legs }}">{% for seg in a.return_legs_display %}{{ seg }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ a.airlines }}</td>{% endif %}
           <td>{% if a.cost is none %}未知{% else %}{{ '{:,}'.format(a.cost) }}{% endif %}</td>
         </tr>
         {% endfor %}
