@@ -536,10 +536,10 @@ def _handle_capacity_ratio(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
-    """池容量 = 池内去程物理航段席位配额。
+    """池容量 = 池内物理航段席位配额。
 
     - 池内同一物理航段只计一次容量;used 为 Leg 占用次数;
-    - 仅去程池,回程不跨方向抵扣;
+    - 去程与回程同一池(2026-12-28 口径修订,参考老做法,+10 弹性两个方向都适用);
     - 1224 客户口径只有同一口岸、同一批次、多航司池可加 10 缺口;
       单航司池只允许 sum(used) <= sum(available),且 80% 硬上限优先。
     """
@@ -550,8 +550,6 @@ def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
 
     pools: dict[tuple, list[str]] = {}
     for f in ctx.flights:
-        if f.attrs.get("方向") != "去程":
-            continue
         port = f.attrs.get("口岸", "")
         if "(" in port:
             port = port.split("(")[0]

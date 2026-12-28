@@ -286,7 +286,7 @@ def test_t6_pool_quota_dedupes_shared_leg_but_counts_leg_occupancy():
         "L2B", "EK202", seats={"F": 0, "C": 0, "Y": 1}, shared="PLEG-L2B"
     )
     ret = make_leg(
-        "R1", "EK301", direction="回程", seats={"F": 0, "C": 0, "Y": 10}
+        "R1", "EK301", direction="回程", seats={"F": 0, "C": 0, "Y": 2}
     )
     ob_a = make_itinerary("IT-OA", "北京", "去程", ["L1", "L2A"], batch=1)
     ob_b = make_itinerary("IT-OB", "北京", "去程", ["L1", "L2B"], batch=1)
@@ -302,7 +302,7 @@ def test_t6_pool_quota_dedupes_shared_leg_but_counts_leg_occupancy():
     pool = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 0}
     )
-    # 配额=3(L1/L2A/L2B),2 人各占 2 个 Leg,used=4。
+    # 口径修订(2026-12-28)后回程也进池:配额=3+2=5,used=4+2=6。
     assert _status([pool], resources) == cp_model.INFEASIBLE
     tolerant = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 1}
@@ -315,7 +315,7 @@ def test_t6_cross_port_shared_leg_quota_not_duplicated_per_pool():
         "L1", "EK191", seats={"F": 0, "C": 0, "Y": 1}, shared="PLEG-L1"
     )
     ret = make_leg(
-        "R1", "EK301", direction="回程", seats={"F": 0, "C": 0, "Y": 10}
+        "R1", "EK301", direction="回程", seats={"F": 0, "C": 0, "Y": 1}
     )
     ob_a = make_itinerary("IT-OA", "北京", "去程", ["L1"], batch=1)
     ob_b = make_itinerary("IT-OB", "上海", "去程", ["L1"], batch=1)
@@ -332,7 +332,8 @@ def test_t6_cross_port_shared_leg_quota_not_duplicated_per_pool():
     pool = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 0}
     )
-    # 北京池和上海池都只有 L1 的 1 个席位配额,2 人占用同一物理 Leg 必然超配额。
+    # 口径修订(2026-12-28)后回程也进池:北京/上海池配额各 1+1=2,used 各 2+2=4 超配额;
+    # 共享 Leg 配额在每池只计一次、不重复加倍。
     assert _status([pool], resources) == cp_model.INFEASIBLE
 
 
