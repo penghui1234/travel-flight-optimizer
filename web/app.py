@@ -1223,6 +1223,44 @@ def review_resources(sid):
                            active_page="task")
 
 
+_LEG_DATE_RE = re.compile(r"^(\S+)\s+(\d{4})-(\d{2})-(\d{2})\s+(.+)$")
+_LEG_TIME_RE = re.compile(
+    r"^(.+)\s+(\d{1,2}:\d{2})(?::\d{2})?-(\d{1,2}:\d{2})(?::\d{2})?$"
+)
+
+
+def _format_leg_segments(text):
+    """航段列表原文 -> 每段一行的紧凑展示串列表(仅结果页展示用,CSV 不动)。
+
+    「CA907 2026-05-24 北京首都T3→马德里T1 02:00:00-08:00:00 | TP1013 …」
+    -> ["CA907 05-24 北京首都T3 02:00 -> 马德里T1 08:00", …]
+    解析不出的段原样保留,任何历史数据都能展示。
+    """
+    segments = []
+    for raw in (text or "").split("|"):
+        leg = raw.strip()
+        if not leg:
+            continue
+        m = _LEG_DATE_RE.match(leg)
+        if not m:
+            segments.append(leg)
+            continue
+        flight_no, _yyyy, mm, dd, od = m.groups()
+        od_parts = re.split(r"→|->", od, maxsplit=1)
+        if len(od_parts) != 2:
+            segments.append(leg)
+            continue
+        origin = od_parts[0].strip()
+        dest_part = od_parts[1].strip()
+        tm = _LEG_TIME_RE.match(dest_part)
+        if tm:
+            dest, dep, arr = tm.groups()
+            segments.append(f"{flight_no} {mm}-{dd} {origin} {dep} -> {dest} {arr}")
+        else:
+            segments.append(f"{flight_no} {mm}-{dd} {origin} -> {dest_part}")
+    return segments
+
+
 def _load_solution_rows(sid, offset=0, limit=50):
     """解析 solution.csv 为结果页明细行(原型结果页表格)。
 
@@ -1271,6 +1309,8 @@ def _load_solution_rows(sid, offset=0, limit=50):
             "plan_index": rec.get("方案序号", ""),
             "outbound_legs": rec.get("去程航段列表", ""),
             "return_legs": rec.get("回程航段列表", ""),
+            "outbound_legs_display": _format_leg_segments(rec.get("去程航段列表", "")),
+            "return_legs_display": _format_leg_segments(rec.get("回程航段列表", "")),
             "airlines": rec.get("航司列表", ""),
         })
     return rows, total

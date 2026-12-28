@@ -537,6 +537,28 @@ def test_preflight_confirm_api_writes_audit_and_reupload_restarts(client, monkey
     ]
 
 
+def test_format_leg_segments_compact_display():
+    """航段原文 -> 每段一行紧凑串;仅展示层变换,CSV 原文不动。"""
+    fmt = web_app._format_leg_segments
+    # 线上原文:带秒、→ 分隔,多段用 | 连接
+    assert fmt(
+        "CA907 2026-05-24 北京首都T3→马德里T1 02:00:00-08:00:00 | "
+        "TP1013 2026-05-24 马德里T2→里斯本T1 13:40:00-14:05:00"
+    ) == [
+        "CA907 05-24 北京首都T3 02:00 -> 马德里T1 08:00",
+        "TP1013 05-24 马德里T2 13:40 -> 里斯本T1 14:05",
+    ]
+    # -> ASCII 分隔同样识别
+    assert fmt("CA907 2026-05-24 北京首都T3->马德里T1 02:00:00-08:00:00") == [
+        "CA907 05-24 北京首都T3 02:00 -> 马德里T1 08:00"
+    ]
+    # 无时刻的段只压日期
+    assert fmt("EK191 2026-05-23 北京→迪拜") == ["EK191 05-23 北京 -> 迪拜"]
+    # 解析不出的段原样保留,不丢信息;空串安全
+    assert fmt("某段异常文本") == ["某段异常文本"]
+    assert fmt("") == []
+
+
 def test_result_page_shows_csv_segments_without_panels(client, monkeypatch):
     resources = _itinerary_resources()
     report = _report(with_data_blocker=False)
@@ -574,7 +596,12 @@ def test_result_page_shows_csv_segments_without_panels(client, monkeypatch):
     assert "数据预检" not in html
     # 结果明细仍逐人展示航段列
     assert "去程航段" in html and "回程航段" in html
-    assert "EK191 2026-05-23 北京→迪拜" in html
+    # 航段列改为每段一行紧凑格式:航班号 MM-DD 出发 HH:MM -> 到达 HH:MM
+    assert "EK191 05-23 北京 -&gt; 迪拜<br>EK302 05-23 迪拜 -&gt; 苏黎世" in html
+    assert "EK192 05-30 苏黎世 -&gt; 迪拜<br>EK303 05-30 迪拜 -&gt; 北京" in html
+    # 单元格 title 悬浮保留完整原文本以便核对
+    assert 'title="EK191 2026-05-23 北京→迪拜 | EK302 2026-05-23 迪拜→苏黎世"' in html
+    assert 'title="EK192 2026-05-30 苏黎世→迪拜 | EK303 2026-05-30 迪拜→北京"' in html
     assert "未知" in html  # 成本不完整不显示 0 元
     # 数据源总人数统计卡
     assert "总人数（数据源）" in html
