@@ -45,11 +45,40 @@ def test_two_level_headers_map_capacity_subcolumns():
 
 
 def test_parse_counts_and_row_76_skipped(parsed):
-    assert len(parsed.legs) == 60
-    assert len(parsed.itineraries) == 30
-    assert len(parsed.pairs) == 15
+    # 口径(2026-12-28):隐藏行 52-61(深圳 1、杭州 1)不参与计算。
+    assert len(parsed.legs) == 52
+    assert len(parsed.itineraries) == 26
+    assert len(parsed.pairs) == 13
     assert parsed.skipped_rows == [76]
+    assert parsed.hidden_rows == [52, 53, 54, 55, 56, 57, 58, 59, 60, 61]
     assert all(leg.source.row != 76 for leg in parsed.legs)
+    assert all(leg.source.row not in parsed.hidden_rows for leg in parsed.legs)
+
+
+def test_hidden_rows_are_excluded_and_leave_info_trace(parsed):
+    # 隐藏行整行不进入行程与航段,深圳/杭州不再出现在任何资源中。
+    assert {pair.port for pair in parsed.pairs} == {"北京", "上海", "广州", "香港"}
+    assert not [leg for leg in parsed.legs if leg.port in {"深圳", "杭州"}]
+    assert not [
+        leg for leg in parsed.legs if leg.source.row in set(range(52, 62))
+    ]
+    # 共享组随之收敛:EK194 只剩广州单段,不再归并。
+    groups = {group["flight_no"]: group["source_rows"] for group in parsed.shared_groups}
+    assert groups == {"EK191": [4, 24, 48], "EK192": [5, 25], "LX138": [65, 75]}
+    # info 级留痕:列出被排除的方案与行号,无需确认、不拦流程。
+    infos = [item for item in parsed.issues if item["code"] == "hidden_rows_excluded"]
+    assert len(infos) == 2
+    by_port = {item["evidence"]["port"]: item for item in infos}
+    assert set(by_port) == {"深圳", "杭州"}
+    assert by_port["深圳"]["evidence"]["rows"] == [52, 53, 54, 55, 56]
+    assert by_port["深圳"]["evidence"]["flight_nos"] == ["EK329", "EK191", "EK194", "EK328"]
+    assert by_port["杭州"]["evidence"]["rows"] == [57, 58, 59, 60, 61]
+    assert by_port["杭州"]["evidence"]["flight_nos"] == ["EK311", "EK191", "EK192", "EK310"]
+    for item in infos:
+        assert item["severity"] == "info"
+        assert item["affected"] == len(item["evidence"]["rows"])
+        assert "confirmable" not in item
+        assert "options" not in item
 
 
 def test_golden_manifest_matches_fixture(parsed):
@@ -165,9 +194,10 @@ def test_same_flight_number_different_date_has_different_key(parsed):
     assert other != base
 
 
-def test_six_transfer_time_differences_keep_original_evidence(parsed):
+def test_four_transfer_time_differences_keep_original_evidence(parsed):
+    # 深圳 1 的两条转机差异随隐藏行一起排除,剩 4 条。
     issues = [item for item in parsed.issues if item["code"] == "transfer_time_mismatch"]
-    assert len(issues) == 6
+    assert len(issues) == 4
     actual = {
         (item["evidence"]["port"], item["evidence"]["plan_index"],
          item["evidence"]["previous_flight"], item["evidence"]["next_flight"]):
@@ -176,8 +206,6 @@ def test_six_transfer_time_differences_keep_original_evidence(parsed):
     }
     assert actual == {
         ("上海", 1, "EK192", "EK302"): ("1h55m", 140),
-        ("深圳", 1, "EK329", "EK191"): ("3h5m", 140),
-        ("深圳", 1, "EK194", "EK328"): ("2h15m", 200),
         ("香港", 1, "LX2085", "LX138"): ("2h40m", 170),
         ("香港", 3, "LH797", "LH1166"): ("2h45m", 205),
         ("香港", 3, "LX2087", "LX138"): ("1h50m", 390),
@@ -195,9 +223,9 @@ def test_airline_prefix_consistency_has_no_false_positive(parsed):
 def test_references_and_resource_projection_are_valid(parsed):
     validate_itinerary_references(parsed)
     doc = parsed.resource_document()
-    assert len(doc["resources"]["leg"]) == 60
-    assert len(doc["resources"]["flight"]) == 30
-    assert len(doc["resources"]["flight_pair"]) == 15
+    assert len(doc["resources"]["leg"]) == 52
+    assert len(doc["resources"]["flight"]) == 26
+    assert len(doc["resources"]["flight_pair"]) == 13
     for flight in doc["resources"]["flight"]:
         assert flight["attrs"]["leg_ids"]
         assert "总机位" not in flight["attrs"]  # 不做各航段最小机位近似

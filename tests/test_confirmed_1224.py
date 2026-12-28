@@ -559,7 +559,7 @@ def test_full_gate_requires_all_transfer_confirmations_and_q1_scope():
         issue for issue in report["issues"]
         if issue["code"] == "transfer_time_mismatch"
     ]
-    assert len(transfer_issues) == 6
+    assert len(transfer_issues) == 4  # 深圳 1 的两条随隐藏行排除
     # 缺一条转机时间确认,完整门禁仍须关闭。
     for issue in report["issues"]:
         code = issue["code"]
@@ -569,7 +569,7 @@ def test_full_gate_requires_all_transfer_confirmations_and_q1_scope():
             store, report, issue["issue_id"],
             confirmed_by="tester", value=values[code],
         )
-    for issue in transfer_issues[:5]:
+    for issue in transfer_issues[:3]:
         store = confirm_issue(
             store, report, issue["issue_id"],
             confirmed_by="tester", value=values["transfer_time_mismatch"],
@@ -580,7 +580,7 @@ def test_full_gate_requires_all_transfer_confirmations_and_q1_scope():
         assert_gate_open(report, store)
 
     store = confirm_issue(
-        store, report, transfer_issues[5]["issue_id"],
+        store, report, transfer_issues[3]["issue_id"],
         confirmed_by="tester", value=values["transfer_time_mismatch"],
     )
     assert assert_gate_open(report, store)["gate_can_pass"] is True

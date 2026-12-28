@@ -594,8 +594,9 @@ def test_real_fixture_new_format_projection_counts():
     )
     view = web_app._itinerary_resource_view(resources, report)
     assert view["is_itinerary"] is True
+    # 口径(2026-12-28):隐藏行 52-61(深圳/杭州)不参与计算,口岸剩 4 个。
     assert view["counts"] == {
-        "legs": 60, "itineraries": 30, "pairs": 15, "ports": 6,
+        "legs": 52, "itineraries": 26, "pairs": 13, "ports": 4,
     }
     first_plan = view["ports"][0]["plans"][0]
     assert first_plan["outbound"] and first_plan["return"]

@@ -22,23 +22,24 @@ def test_new_format_resources_validate_and_roundtrip(tmp_path):
         persons=[], airlines=build_airline_resources(parsed)
     )
     normalized = normalize_resources_document(doc)
-    assert len(normalized["resources"]["leg"]) == 60
-    assert len(normalized["resources"]["flight"]) == 30
-    assert len(normalized["resources"]["flight_pair"]) == 15
+    # 口径(2026-12-28):隐藏行 52-61 不参与计算。
+    assert len(normalized["resources"]["leg"]) == 52
+    assert len(normalized["resources"]["flight"]) == 26
+    assert len(normalized["resources"]["flight_pair"]) == 13
     # 新格式不伪造旧物理字段。
     assert all("总机位" not in item["attrs"] for item in normalized["resources"]["flight"])
 
     path = tmp_path / "resources.json"
     path.write_text(json.dumps(normalized, ensure_ascii=False), encoding="utf-8")
     loaded = load_resources(path)
-    assert len(loaded.legs) == 60
-    assert len(loaded.flights) == 30
-    assert len(loaded.flight_pairs) == 15
+    assert len(loaded.legs) == 52
+    assert len(loaded.flights) == 26
+    assert len(loaded.flight_pairs) == 13
     assert loaded.legs[0].attrs["共享航段ID"]
     out = tmp_path / "saved.json"
     save_resources(loaded, out)
     saved = json.loads(out.read_text(encoding="utf-8"))
-    assert len(saved["resources"]["leg"]) == 60
+    assert len(saved["resources"]["leg"]) == 52
 
 
 def test_dangling_leg_reference_rejected():
