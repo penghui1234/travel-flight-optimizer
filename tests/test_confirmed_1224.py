@@ -356,6 +356,9 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
     resources.legs[1].attrs["共享航段ID"] = "PLEG-EK191-B"
     resources.flights[0].attrs["leg_ids"] = ["L-A", "L-B"]
     resources.flights[1].attrs["leg_ids"] = ["L-A", "L-B"]
+    # 口径修订(2026-12-28)后回程也进池:把回程 Leg 机位置 0,
+    # 避免其 Y 容量进池给单航司场景留下绕行空间,保持"单航司无弹性"的隔离断言。
+    resources.legs[2].attrs["总机位"] = {"F": 0, "C": 0, "Y": 0}
     resources.persons = [
         Resource("P1", {
             "出席意向": "出席", "国际交通": "公司安排", "户籍号": "H1",
@@ -379,7 +382,7 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
     ctx = compile_model(pool, resources, config)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 5
-    # 单航司池不加 10:used=4 > available 1+1。
+    # 单航司池不加 10:used=2×3=6 > available 0(去程两段 available_raw 取 min 后均为 0,回程置 0)。
     assert solver.solve(ctx.model) == cp_model.INFEASIBLE
 
     # 第二个航司出现后,多航司池 +10 才可用。
@@ -399,6 +402,56 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
     solver3 = cp_model.CpSolver()
     solver3.parameters.max_time_in_seconds = 5
     assert solver3.solve(ctx3.model) == cp_model.INFEASIBLE
+
+
+def test_pool_includes_outbound_and_return_legs():
+    """口径修订(2026-12-28):+10 弹性去程与回程同一池,参考老做法。
+
+    去程 Leg 容量 2、回程 Leg 容量 1,2 人各占用去回两个 Leg:
+    - 若仅去程进池(修订前):used=2 <= 2,单航司池也可行;
+    - 修订后去回同池:used=2+2=4 > cap=2+1=3,单航司池必须不可行;
+    - 第二家航司出现后多航司池 +10,恢复可行。
+    """
+    leg_out = _leg("L-O", "EK1", shared="PLEG-O", seats={"F": 0, "C": 2, "Y": 0})
+    leg_ret = _leg("L-R", "EK2", shared="PLEG-R", seats={"F": 0, "C": 1, "Y": 0},
+                   direction="回程")
+    ob = _itinerary("IT-O", "去程", ["L-O"])
+    rt = _itinerary("IT-R", "回程", ["L-R"])
+    pair = _pair("PAIR1", "IT-O", "IT-R")
+    persons = [
+        Resource("P1", {
+            "出席意向": "出席", "国际交通": "公司安排", "户籍号": "H1",
+            "可乘坐舱位": "商务舱", "身份": "ABO", "职级": "总监",
+            "属地城市": "北京", "城市群": "北京群", "批次": 1,
+        }),
+        Resource("P2", {
+            "出席意向": "出席", "国际交通": "公司安排", "户籍号": "H2",
+            "可乘坐舱位": "商务舱", "身份": "ABO", "职级": "总监",
+            "属地城市": "北京", "城市群": "北京群", "批次": 1,
+        }),
+    ]
+    resources = _resources(persons, [leg_out, leg_ret], [ob, rt], [pair])
+    pool = [
+        ConstraintIR(
+            id="POOL", kind="hard", type="pool_capacity_with_tolerance",
+            params={"pool_by": ["口岸", "批次"], "tolerance": 10},
+            description="池", source="测试",
+        )
+    ]
+    config = EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE, batch_default=1)
+    ctx = compile_model(pool, resources, config)
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 5
+    # 单航司池无弹性:去程2+回程2=4 > 容量2+1=3。
+    assert solver.solve(ctx.model) == cp_model.INFEASIBLE
+
+    # 回程 Leg 换成第二家航司:多航司池 +10 生效。
+    resources.legs[1].attrs["航司"] = "AF"
+    resources.flights[1].attrs["航司集合"] = ["AF"]
+    ctx2 = compile_model(pool, resources, config)
+    solver2 = cp_model.CpSolver()
+    solver2.parameters.max_time_in_seconds = 5
+    assert solver2.solve(ctx2.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
 
 
 # ── 批次硬匹配 ─────────────────────────────────────────────────────────────

@@ -464,16 +464,17 @@ def _pool_resources(person_count=3):
 
 
 def test_pool_capacity_with_tolerance_allows_overflow():
-    """池总机位 2 + 容忍度 1 ≥ 3 人:可行(单航班硬机位不参与时)。"""
+    """口径修订(2026-12-28)后去程与回程同一池:池总机位 2+2,3 人 used=3+3=6,
+    容忍度 2 时 6 <= 4+2 可行(单航班硬机位不参与时)。"""
     _, _, status = direct_solve(
         [make_constraint("R-POOL", "hard", "pool_capacity_with_tolerance",
-                         params={"tolerance": 1})],
+                         params={"tolerance": 2})],
         _pool_resources(person_count=3))
     assert status in FEASIBLE
 
 
 def test_pool_capacity_zero_tolerance_infeasible():
-    """池总机位 2 + 容忍度 0 < 3 人:不可行。"""
+    """池总机位 2+2 + 容忍度 0 < used 3+3=6:不可行。"""
     _, _, status = direct_solve(
         [make_constraint("R-POOL", "hard", "pool_capacity_with_tolerance",
                          params={"tolerance": 0})],
