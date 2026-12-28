@@ -215,6 +215,7 @@ class ItineraryParseResult:
     pairs: list[Pair]
     issues: list[dict[str, Any]] = field(default_factory=list)
     skipped_rows: list[int] = field(default_factory=list)
+    hidden_rows: list[int] = field(default_factory=list)
     shared_groups: list[dict[str, Any]] = field(default_factory=list)
     terminal_conflicts: list[dict[str, Any]] = field(default_factory=list)
     source_features: dict[str, Any] = field(default_factory=dict)
@@ -242,6 +243,7 @@ class ItineraryParseResult:
             },
             "pairs": pairs,
             "skipped_rows": list(self.skipped_rows),
+            "hidden_rows": list(self.hidden_rows),
             "shared_groups": list(self.shared_groups),
             "terminal_conflicts": list(self.terminal_conflicts),
         }
@@ -728,6 +730,7 @@ def parse_itinerary_workbook(
 
         legs: list[Leg] = []
         skipped_rows: list[int] = []
+        hidden_rows: list[int] = []
         issues: list[dict[str, Any]] = []
         current_port: str | None = None
         current_index: int | None = None
@@ -742,6 +745,11 @@ def parse_itinerary_workbook(
         )
 
         for row in range(3, sheet.max_row + 1):
+            if sheet.row_dimensions[row].hidden:
+                # 口径(2026-12-28 拍板):隐藏行整行不参与计算。跳过时不读取
+                # 方案级字段,口岸/序号归属不会因隐藏块内的方案起始行而错位。
+                hidden_rows.append(row)
+                continue
             actual_index = sheet.cell(row, columns["index"]).value
             if actual_index is not None:
                 # 新方案开始:方案级字段只在这里重置,后续行向前继承。
@@ -910,6 +918,9 @@ def parse_itinerary_workbook(
             ))
 
         shared_groups, terminal_conflicts = _assign_physical_identity(legs, sheet_name)
+        issues.extend(
+            _hidden_row_issues(sheet, merged, columns, sheet_name, hidden_rows)
+        )
         issues.extend(_transfer_time_issues(sheet_name, itineraries, legs))
         issues.extend(_airline_consistency_issues(sheet_name, legs))
         issues.extend(_shared_identity_issues(shared_groups, terminal_conflicts))
@@ -923,6 +934,7 @@ def parse_itinerary_workbook(
             pairs=pairs,
             issues=issues,
             skipped_rows=skipped_rows,
+            hidden_rows=hidden_rows,
             shared_groups=shared_groups,
             terminal_conflicts=terminal_conflicts,
             source_features={
@@ -1044,6 +1056,71 @@ def _airline_consistency_issues(sheet_name: str, legs: list[Leg]) -> list[dict[s
                 ),
                 "resolution": "确认实际承运航司;不得按航班号前缀猜测",
             })
+    return issues
+
+
+def _hidden_row_issues(
+    sheet,
+    merged: dict[tuple[int, int], Any],
+    columns: dict[str, int],
+    sheet_name: str,
+    hidden_rows: list[int],
+) -> list[dict[str, Any]]:
+    """为被排除的隐藏行生成 info 级留痕(无需确认、不拦流程)。
+
+    按 (口岸, 序号) 把连续隐藏行归并为方案组;合并单元格的口岸/序号
+    通过 merged 映射读取,组内空行(如分隔行)向前继承当前组。
+    """
+    if not hidden_rows:
+        return []
+    groups: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for row in hidden_rows:
+        port = _text_or_none(_value(sheet, merged, row, columns["port"]))
+        index = _int_or_none(_value(sheet, merged, row, columns["index"]))
+        if current is None or (port and port != current["port"]) or (
+            index is not None and index != current["index"]
+        ):
+            current = {
+                "port": port or (current["port"] if current else None),
+                "index": index if index is not None else (current["index"] if current else None),
+                "rows": [],
+                "flight_nos": [],
+            }
+            groups.append(current)
+        current["rows"].append(row)
+        flight_no = _text_or_none(_value(sheet, merged, row, columns["flight_no"]))
+        if flight_no:
+            current["flight_nos"].append(flight_no)
+
+    issues: list[dict[str, Any]] = []
+    for group in groups:
+        rows = group["rows"]
+        label = (
+            f"{group['port']} 方案{group['index']}"
+            if group["port"] and group["index"] is not None
+            else f"第 {rows[0]}-{rows[-1]} 行"
+        )
+        issues.append({
+            "severity": "info",
+            "code": "hidden_rows_excluded",
+            "source": [
+                {"sheet": sheet_name, "row": row, "field": "航班号"} for row in rows
+            ],
+            "affected": len(rows),
+            "message": (
+                f"{label} 位于隐藏行({rows[0]}-{rows[-1]}),已按口径排除,"
+                f"不参与资源、预检与求解"
+            ),
+            "resolution": "无需确认;如需参与计算,取消隐藏后重新上传",
+            "evidence": {
+                "sheet": sheet_name,
+                "port": group["port"],
+                "plan_index": group["index"],
+                "rows": rows,
+                "flight_nos": group["flight_nos"],
+            },
+        })
     return issues
 
 

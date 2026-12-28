@@ -83,9 +83,10 @@ def report():
 
 
 def test_report_counts_and_blocking_codes(report):
-    assert report["summary"]["legs"] == 60
-    assert report["summary"]["itineraries"] == 30
-    assert report["summary"]["pairs"] == 15
+    # 口径(2026-12-28):隐藏行 52-61(深圳 1、杭州 1)不参与计算。
+    assert report["summary"]["legs"] == 52
+    assert report["summary"]["itineraries"] == 26
+    assert report["summary"]["pairs"] == 13
     assert report["summary"]["active_persons"] == 2
     codes = {issue["code"] for issue in report["issues"]}
     assert {
@@ -107,7 +108,14 @@ def test_report_counts_and_blocking_codes(report):
     } <= codes
     assert sum(
         1 for issue in report["issues"] if issue["code"] == "transfer_time_mismatch"
-    ) == 6
+    ) == 4
+    # info 级留痕:隐藏行排除记录,不拦流程。
+    hidden_infos = [
+        issue for issue in report["issues"] if issue["code"] == "hidden_rows_excluded"
+    ]
+    assert len(hidden_infos) == 2
+    assert all(issue["severity"] == "info" for issue in hidden_infos)
+    assert {issue["evidence"]["port"] for issue in hidden_infos} == {"深圳", "杭州"}
     assert report["summary"]["blocking"] >= 13
 
 
