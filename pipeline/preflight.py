@@ -186,18 +186,18 @@ GATE_OPTION_MEANINGS: dict[str, dict[str, dict[str, str]]] = {
     "transfer_time_mismatch": {
         "use_annotated_transfer_time": {
             "label": "采用文件标注的转机时间",
-            "meaning": "保留原文件标注值作为航段衔接耗时",
-            "consequence": "标注与时刻差不一致的风险由客户确认承担,不自动改值",
+            "meaning": "页面衔接耗时展示保留原文件标注值",
+            "consequence": "仅留痕:求解与衔接判定始终按航班时刻执行,不随本选择改值",
         },
         "use_schedule_time": {
             "label": "采用航班时刻差",
-            "meaning": "按前后航段抵离时刻计算实际转机时间",
-            "consequence": "以时刻表为准执行衔接约束,标注值仅作证据保留",
+            "meaning": "确认前后航段实际转机时间以时刻表差值为准",
+            "consequence": "仅留痕:求解与衔接判定本就以时刻表执行,页面仍展示原标注值",
         },
         "other": {
             "label": "其他口径",
             "meaning": "自定义转机时间口径",
-            "consequence": "在备注中写明口径,按备注口径执行并留痕",
+            "consequence": "在备注中写明口径,仅留痕,求解与展示不随备注改值",
         },
     },
     "nearest_port_basis_missing": {
