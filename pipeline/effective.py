@@ -77,6 +77,9 @@ class PhysicalLeg:
     # total_capacities 保留来源总承运人数,供冲突检查与报告。
     total_capacities: dict[str, int | None] = field(default_factory=dict)
     capacity_evidence: dict[str, Any] = field(default_factory=dict)
+    # 备注用量上限(2026-12-30 拍板):cabin -> {pair_id: 上限};
+    # 只帽本方案在该段的用量,不进共享池 min。
+    usage_caps: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -357,20 +360,24 @@ def _apply_available_capacity_formula(
     *,
     legacy: bool = False,
 ) -> None:
-    """1224 客户容量口径(2026-12-29 修订):按航段按舱位独立判定。
+    """1224 客户容量口径(2026-12-30 修订):按航段按舱位独立判定。
 
     新口径(仅 1224 多航段格式):
-    - 备注「剩余 N 个公务舱」优先于一切公式:available_raw = N,
-      同一备注值作用于该方案全部物理航段;
-      「已没有公务舱」等无数字售罄表述同样优先:available_raw = 0(2026-12-30 拍板);
+    - 备注「剩余 N 个公务舱」/「已没有公务舱」(=0)只作**本方案**在该段的
+      公务舱**用量上限**(usage_cap,覆盖该方案自己的公式用量),
+      同一备注值作用于该方案全部物理航段,**不进共享池 min**(2026-12-30 拍板);
+    - 共享物理航段被多个 Pair 引用时,共享池容量 = 各引用方案公式值
+      (已预订团位 + 计划追加机位)的保守非加总 min,备注值不参与;
     - 无备注舱位:available_raw = 已预订团位 + 计划追加机位,
       总承运人数不再参与计算,单侧空白按 0;
-    - 已预订与追加均空白:该舱位不可用(capacities=None,候选层排除),
-      只排除本舱位,同航班其他有数舱位照常可用;
-    - 共享物理航段被多个 Pair 引用时仍按 Pair 保守非加总(取 min)。
+    - 已预订与追加均空白:该舱位不参与池 min;全部引用方案均空白时
+      该舱位不可用(capacities=None,候选层排除),只排除本舱位,
+      同航班其他有数舱位照常可用;
+    - 公式值全空白但有备注值时,池容量按备注值兜底,
+      保持非共享段备注-only 场景行为不变。
 
     legacy 旧格式保持 2026-12-29 前行为不变:
-    available_raw = total - reserved + extra,空白按 0。
+    available_raw = total - reserved + extra,空白按 0;备注不读取。
     """
     pair_by_id = {pair.id: pair for pair in pairs}
     for physical in physical_legs:
@@ -380,20 +387,17 @@ def _apply_available_capacity_formula(
                 physical.capacities[cabin] = None
                 continue
             pair_entries: list[dict[str, Any]] = []
+            usage_caps: dict[str, int] = {}
             for pair_id, physical_ids in pair_legs.items():
                 if physical.id not in physical_ids:
                     continue
                 pair = pair_by_id.get(pair_id)
-                if not legacy:
-                    remark_remaining = _pair_remark_remaining(pair, cabin)
-                    if remark_remaining is not None:
-                        pair_entries.append({
-                            "pair_id": pair_id,
-                            "source": "remark_remaining",
-                            "remark_remaining": remark_remaining,
-                            "available_raw": remark_remaining,
-                        })
-                        continue
+                remark_remaining = (
+                    None if legacy else _pair_remark_remaining(pair, cabin)
+                )
+                if remark_remaining is not None:
+                    # 备注只帽本方案用量,不进共享池 min(2026-12-30 拍板)。
+                    usage_caps[pair_id] = max(0, remark_remaining)
                 reserved, reserved_blank = _pair_capacity_value(
                     pair, ("已预订团位", "已预订团位数量"), cabin
                 )
@@ -410,28 +414,37 @@ def _apply_available_capacity_formula(
                         "available_raw": (total or 0) - reserved + extra,
                     })
                     continue
-                if reserved_blank and extra_blank:
-                    # 空舱位:不可用,不参与 min 取值。
-                    pair_entries.append({
-                        "pair_id": pair_id,
-                        "unavailable_blank": True,
+                entry: dict[str, Any] = {"pair_id": pair_id}
+                if remark_remaining is not None:
+                    entry.update({
+                        "source": "remark_remaining",
+                        "remark_remaining": remark_remaining,
+                        "usage_cap": max(0, remark_remaining),
                     })
+                if reserved_blank and extra_blank:
+                    # 空舱位:公式值空白,不参与池 min。
+                    entry["unavailable_blank"] = True
+                    pair_entries.append(entry)
                     continue
-                pair_entries.append({
-                    "pair_id": pair_id,
+                entry.update({
                     "reserved": reserved,
                     "reserved_blank": reserved_blank,
                     "extra": extra,
                     "extra_blank": extra_blank,
                     "available_raw": reserved + extra,
                 })
+                pair_entries.append(entry)
             valued = [
                 max(0, entry["available_raw"])
                 for entry in pair_entries
                 if "available_raw" in entry
             ]
             if valued:
+                # 共享池容量 = 各引用方案公式值(已预订+追加)的 min。
                 available = min(valued)
+            elif usage_caps:
+                # 公式值全空白时备注值兜底池容量,非共享段备注行为不变。
+                available = min(usage_caps.values())
             elif pair_entries:
                 # 全部引用方案该舱位均空白:该舱位不可用。
                 available = None
@@ -440,15 +453,18 @@ def _apply_available_capacity_formula(
             else:
                 available = None
             physical.capacities[cabin] = available
+            if usage_caps:
+                physical.usage_caps[cabin] = usage_caps
             physical.capacity_evidence[cabin] = {
                 "formula": (
                     "min(max(0, total - reserved + extra))"
                     if legacy
-                    else "remark_priority else reserved+extra; blank cabin excluded"
+                    else "pool=min(reserved+extra); remark=per-pair usage cap"
                 ),
                 "total": total,
                 "pairs": pair_entries,
                 "available": available,
+                "usage_caps": usage_caps or None,
                 "blank_reserved_or_extra_as_zero": legacy,
                 "unavailable_blank_excluded": not legacy,
             }
