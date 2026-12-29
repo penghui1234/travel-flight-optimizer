@@ -178,6 +178,9 @@ class Solution:
     cost_optimization: str = "optimized"
     cost_reason: str = ""
     unassigned: list[UnassignedPerson] = field(default_factory=list)
+    # 阶段一(尽量分配)是否证到最优:超时只得 FEASIBLE 时为 False,
+    # 结果报告据此标注「阶段一未证最优」(2026-12-30 审查建议-8)。
+    headcount_optimal: bool = True
 
 
 @dataclass
@@ -306,6 +309,7 @@ def solve(
         convenience_score=conv_score,
         cost_score=cost_val,
         status="OPTIMAL" if status2 == cp_model.OPTIMAL else "FEASIBLE",
+        headcount_optimal=status == cp_model.OPTIMAL,
         cost_complete=cost_complete,
         cost_optimization=(
             "optimized"
@@ -398,8 +402,15 @@ def _extract_assignments(ctx: CompilerContext, solver) -> list[Assignment]:
                     if (pid, chosen_pi, value) in ctx.cabin_x
                     and solver.value(ctx.cabin_x[(pid, chosen_pi, value)])
                 ),
-                "Y",
+                None,
             )
+            if cabin is None:
+                # 已分配人员必有一个舱位变量取 1;取不到说明模型提取出错,
+                # 显式报错,不再静默兜底 "Y" 掩盖(2026-12-30 审查建议-9)。
+                raise RuntimeError(
+                    f"解提取失败:人员 {pid} 已分配航班对 {pair.id},"
+                    "但所有舱位变量均未取值"
+                )
             assignments.append(
                 Assignment(
                     person_id=pid,
@@ -584,6 +595,7 @@ def solve_from_session(session_dir: str | Path) -> dict:
     if isinstance(result, Solution):
         return {
             "status": result.status,
+            "headcount_optimal": result.headcount_optimal,
             "convenience_score": result.convenience_score,
             "cost_score": result.cost_score,
             "cost_complete": result.cost_complete,

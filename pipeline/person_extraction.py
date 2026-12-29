@@ -47,6 +47,22 @@ def extract_persons_from_frame(frame: Any) -> tuple[list[dict[str, Any]], list[s
     return persons, conflicts
 
 
+def _hidden_excel_rows(path: str, sheet_name: str) -> set[int]:
+    """读取工作表隐藏行号(1 起始),检测方式与航班表 itinerary.py 一致。"""
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(path, data_only=True)
+    try:
+        sheet = workbook[sheet_name]
+        return {
+            row
+            for row in range(1, sheet.max_row + 1)
+            if sheet.row_dimensions[row].hidden
+        }
+    finally:
+        workbook.close()
+
+
 def extract_persons_from_sheet(
     path: str,
     sheet_name: str,
@@ -54,6 +70,12 @@ def extract_persons_from_sheet(
     import pandas as pd
 
     frame = pd.read_excel(path, sheet_name=sheet_name, engine="openpyxl")
+    hidden = _hidden_excel_rows(path, sheet_name)
+    if hidden:
+        # 口径(2026-12-30 拍板,与航班表 2026-12-28 一致):隐藏行整行不参与计算。
+        # pandas header=0 → DataFrame 第 i 行对应 Excel 第 i+2 行。
+        keep = [i for i in range(len(frame)) if (i + 2) not in hidden]
+        frame = frame.iloc[keep]
     return extract_persons_from_frame(frame)
 
 

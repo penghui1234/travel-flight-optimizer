@@ -57,14 +57,21 @@ BUCKET = os.environ.get("BUCKET")
 SM_ARN = os.environ.get("STATE_MACHINE_ARN")
 config_path = os.path.join(os.path.dirname(__file__), "..", "deploy", "config.json")
 if not (REGION and BUCKET and SM_ARN):
-    with open(config_path) as f:
-        CONFIG = json.load(f)
+    try:
+        with open(config_path, encoding="utf-8") as f:
+            CONFIG = json.load(f)
+    except FileNotFoundError:
+        raise RuntimeError(
+            "缺少 deploy/config.json：真实环境配置已不入库，请复制 "
+            "deploy/config.example.json 为 deploy/config.json 并填入真实值"
+            "（或改用环境变量 AWS_REGION/BUCKET/STATE_MACHINE_ARN）"
+        ) from None
     REGION = REGION or CONFIG["region"]
     BUCKET = BUCKET or CONFIG["bucket"]
     SM_ARN = SM_ARN or CONFIG["state_machine_arn"]
 else:
     try:
-        with open(config_path) as f:
+        with open(config_path, encoding="utf-8") as f:
             CONFIG = json.load(f)
     except (OSError, json.JSONDecodeError):
         CONFIG = {}
@@ -908,6 +915,11 @@ def _frozen_rules_for_session(sid, meta):
         return [], f"规则库冻结层渲染失败(请到「规则管理」处理失效模板):{exc}"
 
 
+# 约束审核表单的行数上限:真实规则数十条,2000 已远超合理范围,
+# 仅用于钳制客户端伪造的超大 constraint_count(2026-12-30 审查建议-5)。
+_MAX_CONSTRAINT_ROWS = 2000
+
+
 @app.route("/session/<sid>/review/constraints", methods=["GET", "POST"])
 def review_constraints(sid):
     """人工审核约束：展示 LLM 提取结果 + 规则库已生效规则(冻结层)，允许表格编辑后提交。"""
@@ -990,7 +1002,15 @@ def review_constraints(sid):
                 active_page="task",
             )
         # 从表格提交的数据重建约束 JSON（支持删除 + 启用/禁用 + 软约束权重）
-        count = int(request.form.get("constraint_count", 0))
+        try:
+            count = int(request.form.get("constraint_count", 0))
+        except (TypeError, ValueError):
+            return _auth_error(
+                "constraint_count 必须是整数", 400, "invalid_constraint_count"
+            )
+        # 行数由客户端表单控制,钳制上限,防止伪造的超大 count 拖慢服务端
+        # (2026-12-30 审查建议-5)。
+        count = max(0, min(count, _MAX_CONSTRAINT_ROWS))
         # 冲突裁决:「采用档案版本」删提取层行,「采用规则表版本」删冻结层行;只影响本任务。
         adjudicated = adjudicated_deletions(request.form, conflicts, extracted_count, merged)
         edited_constraints = []
@@ -999,12 +1019,18 @@ def review_constraints(sid):
             # 跳过被删除的约束
             if request.form.get(f"deleted_{i}", "0") == "1" or i in adjudicated:
                 continue
+            try:
+                weight = int(request.form.get(f"weight_{i}", 1))
+            except (TypeError, ValueError):
+                return _auth_error(
+                    f"第 {i + 1} 条规则的权重必须是整数", 400, "invalid_weight"
+                )
             c = {
                 "id": request.form.get(f"id_{i}", ""),
                 "type": request.form.get(f"type_{i}", ""),
                 "description": request.form.get(f"description_{i}", ""),
                 "kind": request.form.get(f"kind_{i}", "hard"),
-                "weight": int(request.form.get(f"weight_{i}", 1)),
+                "weight": weight,
                 "source": request.form.get(f"source_{i}", ""),
                 # 页面只编辑展示字段，保留 Validator 生成的类型参数。
                 "params": merged[i].get("params", {}) if i < len(merged) else {},
@@ -1431,6 +1457,10 @@ def result(sid):
 def decide(sid):
     """结果页决策：loop=重新调整(回到审核约束) / finish=结束流程。"""
     action = request.form.get("action", "")
+    # 与 API 版(api_decide)一致的白名单校验:非法 action 返回 400,
+    # 不再默许任何非 loop 值按 finish 处理(2026-12-30 审查建议-4)。
+    if action not in {"loop", "finish"}:
+        return _auth_error("action 必须是 loop 或 finish", 400, "invalid_action")
     decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
     if not decision:
         flash("当前任务无法执行该操作", "error")
@@ -1589,12 +1619,27 @@ def _api_delete(key):
         pass
 
 
+def _cors_allowed_origins():
+    """API 跨域放行名单(2026-12-30 审查建议-3)。
+
+    缺省只放行 deploy/config.json 的 CloudFront 域名(WEB_ORIGIN);
+    WEB_ALLOWED_ORIGIN(逗号分隔)可显式覆盖;不再缺省 `*` 反射任意 Origin。
+    无任何放行配置时不发 Allow-Origin 头,浏览器跨域调用默认被拒绝。
+    """
+    raw = os.environ.get("WEB_ALLOWED_ORIGIN", "")
+    origins = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    if not origins and WEB_ORIGIN:
+        origins = [WEB_ORIGIN]
+    return origins
+
+
 @app.after_request
 def _api_cors(response):
     if request.path.startswith("/api/"):
-        origin = request.headers.get("Origin")
-        allowed = os.environ.get("WEB_ALLOWED_ORIGIN", "*")
-        response.headers["Access-Control-Allow-Origin"] = origin if allowed == "*" and origin else allowed
+        origin = request.headers.get("Origin", "").rstrip("/")
+        if origin and origin in _cors_allowed_origins():
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
         response.headers["Access-Control-Allow-Headers"] = "Authorization,Content-Type"
         response.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
         response.headers["Access-Control-Max-Age"] = "600"
@@ -2063,4 +2108,10 @@ def api_download(sid, filename):
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001, debug=True)
+    # 默认安全:仅绑回环地址、关闭调试器;需要局域网访问或调试时显式用
+    # 环境变量打开(2026-12-30 审查建议-2),避免直接运行时暴露 Werkzeug
+    # 调试器并监听全网卡。
+    _debug = os.environ.get("FLASK_DEBUG", "").lower() in {"1", "true", "yes"}
+    _host = os.environ.get("FLASK_HOST", "127.0.0.1")
+    _port = int(os.environ.get("FLASK_PORT", "5001"))
+    app.run(host=_host, port=_port, debug=_debug)

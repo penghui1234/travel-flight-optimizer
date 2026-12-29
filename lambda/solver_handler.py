@@ -235,6 +235,9 @@ def handler(event, context):
 
         _upload_solve_result(session_id, {
             "status": result.status,
+            # 阶段一超时只得 FEASIBLE 时为 False:「阶段一未证最优」标记
+            # (2026-12-30 审查建议-8),结果页据此提示。
+            "headcount_optimal": result.headcount_optimal,
             "num_assigned": len(result.assignments),
             "num_unassigned": len(result.unassigned),
             "unassigned": unassigned_payload,
@@ -249,6 +252,7 @@ def handler(event, context):
 
         return {
             "status": result.status,
+            "headcount_optimal": result.headcount_optimal,
             "num_assigned": len(result.assignments),
             "num_unassigned": len(result.unassigned),
             "unassigned": unassigned_payload,
