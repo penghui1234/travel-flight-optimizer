@@ -80,6 +80,12 @@ tbody tr:hover { background: #f8fafc; }
     </div>
   </div>
 
+  {% if result.headcount_optimal is defined and result.headcount_optimal is sameas false %}
+  <p style="font-size:0.8rem;color:#b45309;margin:-4px 0 10px">
+    提示：阶段一求解达到时间上限，已分配人数为可行解、未证明最优（阶段一未证最优）；如需证明最优请增大求解时间上限后重试。
+  </p>
+  {% endif %}
+
   {% if assignments %}
   <div class="table-wrap">
     <table>

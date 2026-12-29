@@ -12,6 +12,11 @@
     pip install boto3
     export FUNCTION_URL=https://xxxx.lambda-url.<region>.on.aws/
     python web/proxy.py            # 然后浏览器开 http://localhost:8800
+
+安全注意（2026-12-30 审查建议-6）：本代理无认证且继承本机 AWS 凭证，
+任何能访问该端口的人都能以你的身份调用后端。启动行默认绑 0.0.0.0
+是为「浏览器在另一台机器、代理跑在跳板机」的场景；本机自用务必把
+启动行改为 ("127.0.0.1", LISTEN_PORT)，切勿在不受信网络里绑 0.0.0.0。
 """
 import http.server
 import json
@@ -91,4 +96,5 @@ if __name__ == "__main__":
     print(f"签名代理已启动： http://localhost:{LISTEN_PORT}")
     print(f"转发到（IAM 鉴权）： {FUNCTION_URL}")
     print("浏览器打开上面的 localhost 地址即可正常使用界面。Ctrl+C 退出。")
+    # 绑 0.0.0.0 仅适用于跳板机场景；本机自用改 127.0.0.1（见模块 docstring）。
     http.server.HTTPServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()
