@@ -388,6 +388,28 @@ def _build_seat_usage_vars(ctx: CompilerContext):
             terms = terms_by_physical.get((physical.id, cabin), [])
             ctx.model.add(ctx.seats_used[physical.id][cabin] == sum(terms))
 
+    # 备注用量上限(2026-12-30 拍板):备注只帽本方案在该段的用量,
+    # 不进共享池 min;池容量仍按公式值在容量约束层执行。
+    for physical in ctx.physical_legs:
+        for cabin in CABIN_NAMES:
+            caps = physical.usage_caps.get(cabin)
+            if not caps:
+                continue
+            for pi, pair in enumerate(ctx.flight_pairs):
+                cap = caps.get(pair.id)
+                if cap is None:
+                    continue
+                cap_terms = [
+                    ctx.cabin_x[(person_id, pi, cabin)]
+                    for person_id in ctx.person_by_id
+                    if (person_id, pi, cabin) in ctx.cabin_x
+                ]
+                if cap_terms:
+                    model.add(sum(cap_terms) <= cap)
+                if cap <= 0:
+                    for person_id in ctx.person_by_id:
+                        ctx.disabled_cabins.add((person_id, pi, cabin))
+
 
 # === Constraint Handlers ===
 
@@ -445,6 +467,15 @@ def _handle_same_group_same_field(ctx: CompilerContext, c: ConstraintIR):
                     ctx.model.add(ctx.x[ui][pi] <= port_chosen[port])
 
 
+def _cabin_unavailable_for_pair(physical, cabin: str, pair_id: str) -> bool:
+    """该舱位对本方案不可用:池容量未知/为 0,或本方案备注用量上限为 0。"""
+    capacity = physical.capacities.get(cabin)
+    if capacity is None or capacity <= 0:
+        return True
+    usage_cap = (physical.usage_caps.get(cabin) or {}).get(pair_id)
+    return usage_cap is not None and usage_cap <= 0
+
+
 def _handle_cabin_eligibility(ctx: CompilerContext, c: ConstraintIR):
     """Block a pair only when a person's allowed cabins are all unavailable.
 
@@ -471,8 +502,9 @@ def _handle_cabin_eligibility(ctx: CompilerContext, c: ConstraintIR):
                         unavailable.append(cabin)
                         continue
                     if any(
-                        ctx.physical_by_id[physical_id].capacities.get(cabin) is None
-                        or (ctx.physical_by_id[physical_id].capacities.get(cabin) or 0) <= 0
+                        _cabin_unavailable_for_pair(
+                            ctx.physical_by_id[physical_id], cabin, pair.id
+                        )
                         for physical_id in physical_ids
                     ):
                         var = ctx.cabin_x.get((person_id, pi, cabin))
