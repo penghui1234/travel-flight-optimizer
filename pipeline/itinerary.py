@@ -186,6 +186,9 @@ class Pair:
     remark: str | None
     source_rows: list[int]
     batch: int | None = None
+    # 备注「剩余 N 个公务舱」的结构化值;备注为跨段合并单元格,
+    # 同一值作用于该方案全部物理航段的公务舱,且优先于一切公式。
+    remark_business_remaining: int | None = None
 
     def to_resource(self) -> dict[str, Any]:
         return {
@@ -200,6 +203,7 @@ class Pair:
                 "已预订团位": dict(self.reserved),
                 "计划追加机位": dict(self.extra),
                 "备注": self.remark,
+                "备注剩余公务舱": self.remark_business_remaining,
                 "来源行": list(self.source_rows),
             },
         }
@@ -571,6 +575,23 @@ def _split_airlines(value: Any) -> tuple[str, ...]:
     return tuple(part.strip() for part in re.split(r"[\n,，;；]", str(value)) if part.strip())
 
 
+# 备注「剩余 N 个公务舱」:客户确认的可用机位优先口径(2026-12-29)。
+_REMARK_BUSINESS_REMAINING_RE = re.compile(r"剩余\s*(\d+)\s*个\s*公务舱")
+
+
+def _remark_business_remaining(remark: Any) -> int | None:
+    """从备注文本提取「剩余 N 个公务舱」的 N;无该表述返回 None。
+
+    只识别明确的数量表述;「已没有公务舱」等无数字表述不猜测取值。
+    """
+    if remark is None:
+        return None
+    match = _REMARK_BUSINESS_REMAINING_RE.search(str(remark))
+    if not match:
+        return None
+    return int(match.group(1))
+
+
 def _candidate_prefixes(airline_names: Iterable[str]) -> set[str]:
     return {
         _AIRLINE_NAME_PREFIXES[name]
@@ -915,6 +936,11 @@ def parse_itinerary_workbook(
                 ),
                 source_rows=[leg.source.row for leg in members],
                 batch=members[0].batch,
+                remark_business_remaining=_remark_business_remaining(
+                    _text_or_none(
+                        _value(sheet, merged, members[0].source.row, columns["remark"])
+                    )
+                ),
             ))
 
         shared_groups, terminal_conflicts = _assign_physical_identity(legs, sheet_name)

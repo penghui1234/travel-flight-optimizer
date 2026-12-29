@@ -18,6 +18,7 @@ from .effective import (
     itinerary_cabin_cost_parts,
     pair_cabin_cost,
 )
+from .execution import CAPACITY_RESERVED_PLUS_EXTRA
 from .resources import CABIN_NAMES, ResourceSet, allowed_cabins, cabin_rank, filter_active_persons, resolve_cabin, load_resources
 from .solver import Assignment, InfeasibilityReport, Solution
 
@@ -141,7 +142,7 @@ def _evaluate_rule(
     if ctype == ConstraintType.POOL_CAPACITY_WITH_TOLERANCE:
         customer_formula = bool(
             effective_config is not None
-            and effective_config.capacity_basis == "total_minus_reserved_plus_extra"
+            and effective_config.capacity_basis == CAPACITY_RESERVED_PLUS_EXTRA
         )
         out_port = _normalise_port(outbound.get("口岸", ""))
         default_batch = (

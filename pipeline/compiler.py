@@ -17,7 +17,7 @@ from ortools.sat.python import cp_model
 
 from .constraints import ConstraintIR, ConstraintKind, ConstraintType
 from .effective import (
-    CAPACITY_AVAILABLE,
+    CAPACITY_RESERVED_PLUS_EXTRA,
     CAPACITY_TOTAL_ONLY,
     EffectiveConfig,
     EffectiveConfigError,
@@ -225,7 +225,7 @@ def compile_model(
     """Main entry: build the CP-SAT model from IR."""
     model = cp_model.CpModel()
     config = effective_config or EffectiveConfig()
-    if config.capacity_basis not in {CAPACITY_TOTAL_ONLY, CAPACITY_AVAILABLE}:
+    if config.capacity_basis not in {CAPACITY_TOTAL_ONLY, CAPACITY_RESERVED_PLUS_EXTRA}:
         raise EffectiveConfigError(
             f"容量公式未启用或未确认:{config.capacity_basis};禁止猜测口径"
         )
@@ -496,15 +496,21 @@ def _handle_cabin_min(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_capacity(ctx: CompilerContext, c: ConstraintIR):
-    """Basic capacity: physical seats_used <= total_only 物理总机位。
+    """Basic capacity: physical seats_used <= 物理航段有效容量。
 
     新格式的合法 0 容量也约束为 0;未知 None 在编译前已阻断。
     旧格式兼容投影保留原 cap > 0 才约束的行为。
+    新口径(2026-12-29)下 None = 空舱位不可用,占用硬约束为 0(客户口径"容量 0")。
     """
+    blank_as_zero = (
+        ctx.effective_config.capacity_basis == CAPACITY_RESERVED_PLUS_EXTRA
+    )
     for physical in ctx.physical_legs:
         for cabin in CABIN_NAMES:
             cap = physical.capacities.get(cabin)
             if cap is None:
+                if blank_as_zero and not physical.legacy_projected:
+                    ctx.model.add(ctx.seats_used[physical.id][cabin] <= 0)
                 continue
             if physical.legacy_projected and cap <= 0:
                 continue
@@ -517,12 +523,20 @@ def _handle_capacity(ctx: CompilerContext, c: ConstraintIR):
 
 
 def _handle_capacity_ratio(ctx: CompilerContext, c: ConstraintIR):
-    """seats_used <= floor(max_ratio * 物理总容量),每个物理航段只取整一次。"""
+    """seats_used <= floor(max_ratio * 物理总容量),每个物理航段只取整一次。
+
+    新口径(2026-12-29)下 None = 空舱位不可用,占用硬约束为 0。
+    """
     max_ratio = c.params.get("max_ratio", 0.8)
+    blank_as_zero = (
+        ctx.effective_config.capacity_basis == CAPACITY_RESERVED_PLUS_EXTRA
+    )
     for physical in ctx.physical_legs:
         for cabin in CABIN_NAMES:
             cap = physical.capacities.get(cabin)
             if cap is None:
+                if blank_as_zero and not physical.legacy_projected:
+                    ctx.model.add(ctx.seats_used[physical.id][cabin] <= 0)
                 continue
             if physical.legacy_projected and cap <= 0:
                 continue
@@ -545,7 +559,7 @@ def _handle_pool_capacity_with_tolerance(ctx: CompilerContext, c: ConstraintIR):
     """
     tolerance = c.params.get("tolerance", 10)
     customer_formula = (
-        ctx.effective_config.capacity_basis == CAPACITY_AVAILABLE
+        ctx.effective_config.capacity_basis == CAPACITY_RESERVED_PLUS_EXTRA
     )
 
     pools: dict[tuple, list[str]] = {}

@@ -12,12 +12,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Mapping
 
 from .preflight import evaluate_preflight
-from .execution import CAPACITY_AVAILABLE, CAPACITY_TOTAL_ONLY, ExecutionConfig
+from .execution import (
+    CAPACITY_RESERVED_PLUS_EXTRA,
+    CAPACITY_TOTAL_ONLY,
+    ExecutionConfig,
+)
 from .resources import CABIN_NAMES, ResourceSet
 
 COST_OPTIMIZE = "optimize"
@@ -312,21 +317,56 @@ def _pair_capacity_value(
     return int(value), False
 
 
+# 备注「剩余 N 个公务舱」的结构化属性名(按舱位)。
+_REMARK_REMAINING_ATTRS = {"C": "备注剩余公务舱"}
+# 旧资源文档没有结构化属性时,从备注原文按同一规则补提取。
+_REMARK_BUSINESS_REMAINING_RE = re.compile(r"剩余\s*(\d+)\s*个\s*公务舱")
+
+
+def _pair_remark_remaining(pair: Any, cabin: str) -> int | None:
+    """读取 Pair 备注中的公务舱剩余机位;优先结构化属性,回退备注原文。"""
+    attr_name = _REMARK_REMAINING_ATTRS.get(cabin)
+    if attr_name is None:
+        return None
+    attrs = pair.attrs if hasattr(pair, "attrs") else pair
+    value = attrs.get(attr_name)
+    if value is not None and not isinstance(value, bool) and isinstance(value, (int, float)):
+        return int(value)
+    remark = attrs.get("备注")
+    if remark is None:
+        return None
+    match = _REMARK_BUSINESS_REMAINING_RE.search(str(remark))
+    if not match:
+        return None
+    return int(match.group(1))
+
+
 def _apply_available_capacity_formula(
     physical_legs: list[PhysicalLeg],
     pairs: list[Any],
     pair_legs: Mapping[str, list[str]],
+    *,
+    legacy: bool = False,
 ) -> None:
-    """1224 客户容量公式:共享物理航段按 Pair 保守非加总。
+    """1224 客户容量口径(2026-12-29 修订):按航段按舱位独立判定。
 
-    available_raw_{P,L} = total_L - reserved_P + extra_P
-    available_L = min over P using L of max(0, available_raw_{P,L})
+    新口径(仅 1224 多航段格式):
+    - 备注「剩余 N 个公务舱」优先于一切公式:available_raw = N,
+      同一备注值作用于该方案全部物理航段;
+    - 无备注舱位:available_raw = 已预订团位 + 计划追加机位,
+      总承运人数不再参与计算,单侧空白按 0;
+    - 已预订与追加均空白:该舱位不可用(capacities=None,候选层排除),
+      只排除本舱位,同航班其他有数舱位照常可用;
+    - 共享物理航段被多个 Pair 引用时仍按 Pair 保守非加总(取 min)。
+
+    legacy 旧格式保持 2026-12-29 前行为不变:
+    available_raw = total - reserved + extra,空白按 0。
     """
     pair_by_id = {pair.id: pair for pair in pairs}
     for physical in physical_legs:
         for cabin in CABIN_NAMES:
             total = physical.total_capacities.get(cabin)
-            if total is None:
+            if legacy and total is None:
                 physical.capacities[cabin] = None
                 continue
             pair_entries: list[dict[str, Any]] = []
@@ -334,34 +374,73 @@ def _apply_available_capacity_formula(
                 if physical.id not in physical_ids:
                     continue
                 pair = pair_by_id.get(pair_id)
+                if not legacy:
+                    remark_remaining = _pair_remark_remaining(pair, cabin)
+                    if remark_remaining is not None:
+                        pair_entries.append({
+                            "pair_id": pair_id,
+                            "source": "remark_remaining",
+                            "remark_remaining": remark_remaining,
+                            "available_raw": remark_remaining,
+                        })
+                        continue
                 reserved, reserved_blank = _pair_capacity_value(
                     pair, ("已预订团位", "已预订团位数量"), cabin
                 )
                 extra, extra_blank = _pair_capacity_value(
                     pair, ("计划追加机位", "计划追加机位数量"), cabin
                 )
-                available_raw = total - reserved + extra
+                if legacy:
+                    pair_entries.append({
+                        "pair_id": pair_id,
+                        "reserved": reserved,
+                        "reserved_blank": reserved_blank,
+                        "extra": extra,
+                        "extra_blank": extra_blank,
+                        "available_raw": (total or 0) - reserved + extra,
+                    })
+                    continue
+                if reserved_blank and extra_blank:
+                    # 空舱位:不可用,不参与 min 取值。
+                    pair_entries.append({
+                        "pair_id": pair_id,
+                        "unavailable_blank": True,
+                    })
+                    continue
                 pair_entries.append({
                     "pair_id": pair_id,
                     "reserved": reserved,
                     "reserved_blank": reserved_blank,
                     "extra": extra,
                     "extra_blank": extra_blank,
-                    "available_raw": available_raw,
+                    "available_raw": reserved + extra,
                 })
-            if pair_entries:
-                available = min(
-                    max(0, entry["available_raw"]) for entry in pair_entries
-                )
-            else:
+            valued = [
+                max(0, entry["available_raw"])
+                for entry in pair_entries
+                if "available_raw" in entry
+            ]
+            if valued:
+                available = min(valued)
+            elif pair_entries:
+                # 全部引用方案该舱位均空白:该舱位不可用。
+                available = None
+            elif total is not None:
                 available = max(0, total)
+            else:
+                available = None
             physical.capacities[cabin] = available
             physical.capacity_evidence[cabin] = {
-                "formula": "min(max(0, total - reserved + extra))",
+                "formula": (
+                    "min(max(0, total - reserved + extra))"
+                    if legacy
+                    else "remark_priority else reserved+extra; blank cabin excluded"
+                ),
                 "total": total,
                 "pairs": pair_entries,
                 "available": available,
-                "blank_reserved_or_extra_as_zero": True,
+                "blank_reserved_or_extra_as_zero": legacy,
+                "unavailable_blank_excluded": not legacy,
             }
 
 
@@ -499,9 +578,9 @@ def build_effective_leg_view(
         )
         pair_legs[pair.id] = _dedupe(combined)
 
-    if config.capacity_basis == CAPACITY_AVAILABLE:
+    if config.capacity_basis == CAPACITY_RESERVED_PLUS_EXTRA:
         _apply_available_capacity_formula(
-            physical_legs, resources.flight_pairs, pair_legs
+            physical_legs, resources.flight_pairs, pair_legs, legacy=legacy
         )
     elif config.capacity_basis != CAPACITY_TOTAL_ONLY:
         raise EffectiveConfigError(
@@ -519,6 +598,9 @@ def build_effective_leg_view(
         if physical.id in referenced
         for cabin in CABIN_NAMES
         if physical.capacities.get(cabin) is None
+        # 新口径下已预订与追加均空白 -> 该舱位不可用是确定结论,不是未知容量;
+        # 候选层已排除该舱位,不得在编译门禁阻断。
+        and config.capacity_basis != CAPACITY_RESERVED_PLUS_EXTRA
     ]
 
     return EffectiveLegView(

@@ -10,7 +10,7 @@ from ortools.sat.python import cp_model
 from pipeline.compiler import compile_model
 from pipeline.constraints import ConstraintIR, load_constraints, save_constraints
 from pipeline.effective import (
-    CAPACITY_AVAILABLE,
+    CAPACITY_RESERVED_PLUS_EXTRA,
     COST_CONFIRMED_WITHOUT,
     EffectiveConfig,
     EffectiveConfigError,
@@ -318,46 +318,49 @@ def _shared_capacity_resources(total_a=100, total_b=100, reserved=20, extra=10):
 
 def test_available_capacity_is_conservative_non_additive_and_floors_80_percent():
     resources = _shared_capacity_resources()
-    config = EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE)
+    config = EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA)
     view = build_effective_leg_view(resources, config)
     physical = next(p for p in view.physical_legs if p.attrs.get("航班号") == "EK191")
-    # raw A = 100 - 20 + 0 = 80, raw B = 100 - 0 + 10 = 110, available = 80。
+    # 新口径(2026-12-29):raw A = 已预订20 + 追加空0 = 20,raw B = 已预订空0 + 追加10 = 10,
+    # 共享航段按 Pair 保守非加总取 min = 10;总承运 100 不参与计算。
     assert physical.total_capacities["C"] == 100
-    assert physical.capacities["C"] == 80
+    assert physical.capacities["C"] == 10
     evidence = physical.capacity_evidence["C"]
-    assert [entry["available_raw"] for entry in evidence["pairs"]] == [80, 110]
+    assert [entry["available_raw"] for entry in evidence["pairs"]] == [20, 10]
     assert all(entry["reserved_blank"] or entry["extra_blank"] for entry in evidence["pairs"])
 
     ratio = compile_model([], resources, config)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 5
     assert solver.solve(ratio.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-    # floor(80*0.8)=64;容量公式本身不构造 80% 约束,由 capacity_ratio 约束执行。
-    assert math.floor(physical.capacities["C"] * 0.8) == 64
+    # floor(10*0.8)=8;容量公式本身不构造 80% 约束,由 capacity_ratio 约束执行。
+    assert math.floor(physical.capacities["C"] * 0.8) == 8
 
 
 def test_conflicting_physical_total_is_not_silently_minimized():
     resources = _shared_capacity_resources(total_a=100, total_b=90)
     view = build_effective_leg_view(
-        resources, EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE)
+        resources, EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA)
     )
     physical = next(p for p in view.physical_legs if p.attrs.get("航班号") == "EK191")
     # 诊断视图可给出非空最小值,但冲突必须显式暴露。
     assert physical.total_capacities["C"] == 90
     assert view.capacity_conflicts
     with pytest.raises(EffectiveConfigError, match="总承运人数冲突"):
-        compile_model([], resources, EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE))
+        compile_model([], resources, EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA))
 
 
 def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
     # 两个去程物理 Leg 同口岸同批次,每人同时占用两个 Leg。
-    resources = _shared_capacity_resources(total_a=1, total_b=1)
+    # 新口径(2026-12-29)下容量=已预订+追加:两个 Pair 各出 1 个 C 机位,
+    # 共享 min 后每段 available=1,池容量 2,2 人占 2 段 used=4 超池。
+    resources = _shared_capacity_resources(total_a=1, total_b=1, reserved=1, extra=1)
     resources.legs[0].attrs["共享航段ID"] = "PLEG-EK191-A"
     resources.legs[1].attrs["共享航段ID"] = "PLEG-EK191-B"
     resources.flights[0].attrs["leg_ids"] = ["L-A", "L-B"]
     resources.flights[1].attrs["leg_ids"] = ["L-A", "L-B"]
-    # 口径修订(2026-12-28)后回程也进池:把回程 Leg 机位置 0,
-    # 避免其 Y 容量进池给单航司场景留下绕行空间,保持"单航司无弹性"的隔离断言。
+    # 口径修订(2026-12-28)后回程也进池:回程 Pair 舱位空白不可用,
+    # 保持"单航司无弹性"的隔离断言。
     resources.legs[2].attrs["总机位"] = {"F": 0, "C": 0, "Y": 0}
     resources.persons = [
         Resource("P1", {
@@ -378,11 +381,11 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
             description="池", source="测试",
         )
     ]
-    config = EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE, batch_default=1)
+    config = EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA, batch_default=1)
     ctx = compile_model(pool, resources, config)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 5
-    # 单航司池不加 10:used=2×3=6 > available 0(去程两段 available_raw 取 min 后均为 0,回程置 0)。
+    # 单航司池不加 10:used=2人×2段=4 > 池容量 available 1+1=2(回程空白不可用)。
     assert solver.solve(ctx.model) == cp_model.INFEASIBLE
 
     # 第二个航司出现后,多航司池 +10 才可用。
@@ -407,9 +410,8 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
 def test_pool_includes_outbound_and_return_legs():
     """口径修订(2026-12-28):+10 弹性去程与回程同一池,参考老做法。
 
-    去程 Leg 容量 2、回程 Leg 容量 1,2 人各占用去回两个 Leg:
-    - 若仅去程进池(修订前):used=2 <= 2,单航司池也可行;
-    - 修订后去回同池:used=2+2=4 > cap=2+1=3,单航司池必须不可行;
+    新容量口径(2026-12-29)下 Pair 已预订 C=1,去回两段 available 各 1:
+    - 修订后去回同池:used=2+2=4 > cap=1+1=2,单航司池必须不可行;
     - 第二家航司出现后多航司池 +10,恢复可行。
     """
     leg_out = _leg("L-O", "EK1", shared="PLEG-O", seats={"F": 0, "C": 2, "Y": 0})
@@ -417,7 +419,7 @@ def test_pool_includes_outbound_and_return_legs():
                    direction="回程")
     ob = _itinerary("IT-O", "去程", ["L-O"])
     rt = _itinerary("IT-R", "回程", ["L-R"])
-    pair = _pair("PAIR1", "IT-O", "IT-R")
+    pair = _pair("PAIR1", "IT-O", "IT-R", reserved={"F": None, "C": 1, "Y": None})
     persons = [
         Resource("P1", {
             "出席意向": "出席", "国际交通": "公司安排", "户籍号": "H1",
@@ -438,11 +440,11 @@ def test_pool_includes_outbound_and_return_legs():
             description="池", source="测试",
         )
     ]
-    config = EffectiveConfig(capacity_basis=CAPACITY_AVAILABLE, batch_default=1)
+    config = EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA, batch_default=1)
     ctx = compile_model(pool, resources, config)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 5
-    # 单航司池无弹性:去程2+回程2=4 > 容量2+1=3。
+    # 单航司池无弹性:去程2+回程2=4 > 容量1+1=2。
     assert solver.solve(ctx.model) == cp_model.INFEASIBLE
 
     # 回程 Leg 换成第二家航司:多航司池 +10 生效。
@@ -507,7 +509,7 @@ def test_af1025_merge_keeps_sources_and_shared_capacity():
     view = build_effective_leg_view(
         resources,
         EffectiveConfig(
-            capacity_basis=CAPACITY_AVAILABLE,
+            capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA,
             merge_candidate_keys=("cand-af",),
         ),
     )
@@ -515,7 +517,8 @@ def test_af1025_merge_keeps_sources_and_shared_capacity():
     assert len(merged) == 1
     physical = merged[0]
     assert [s["到达航站楼"] for s in physical.sources] == ["2F", "T6"]
-    assert physical.capacities["C"] == min(14 + 12, 14 + 15) == 26
+    # 新口径(2026-12-29):可用=已预订0+追加,不再加总承运 14。
+    assert physical.capacities["C"] == min(0 + 12, 0 + 15) == 12
     assert physical.id in view.pair_legs["PAIR-A"]
     assert physical.id in view.pair_legs["PAIR-B"]
 
