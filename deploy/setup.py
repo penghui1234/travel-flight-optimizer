@@ -1845,6 +1845,10 @@ def _setup_web_role(sm_arn: str) -> str:
         {"Effect": "Allow", "Action": "states:StartExecution", "Resource": sm_arn},
         {"Effect": "Allow", "Action": ["states:DescribeExecution", "states:SendTaskSuccess", "states:StopExecution"],
          "Resource": "*"},
+        # 管理员在用户管理页新增用户(AdminCreateUser),限定到已部署的用户池 ARN
+        {"Effect": "Allow", "Action": "cognito-idp:AdminCreateUser",
+         "Resource": f"arn:aws:cognito-idp:{REGION}:{ACCOUNT}:userpool/"
+                     f"{DEPLOYED_CONFIG.get('cognito_user_pool_id') or '*'}"},
     ])
     if created:
         time.sleep(10)

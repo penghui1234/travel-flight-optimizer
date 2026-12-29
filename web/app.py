@@ -106,6 +106,7 @@ s3 = boto3.client(
 sfn = boto3.client("stepfunctions", region_name=REGION)
 dynamodb = boto3.resource("dynamodb", region_name=REGION)
 user_table = dynamodb.Table(USERS_TABLE)
+cognito_idp = boto3.client("cognito-idp", region_name=COGNITO_REGION)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(32)
@@ -1645,6 +1646,63 @@ def admin_update_user(sub):
     _apply_user_action(sub, action)
     flash(f"已对 {record.get('email', sub)} 执行操作：{action}", "success")
     return redirect(url_for("admin_users"))
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@app.route("/admin/users/create", methods=["POST"])
+def admin_create_user():
+    """管理员新增用户：Cognito 建号并发邀请邮件(含临时密码),用户表直接置为已激活。
+
+    用户池已收紧为仅管理员可创建(AllowAdminCreateUserOnly),自助注册入口关闭。
+    返回 JSON,由页面模态框 fetch 提交并把错误显示在框内。
+    """
+    email = (request.form.get("email") or "").strip().lower()
+    role = request.form.get("role", "user")
+    if not _EMAIL_RE.fullmatch(email):
+        return jsonify({"error": "邮箱格式无效"}), 400
+    if role not in {"user", "admin"}:
+        return jsonify({"error": "角色必须是 user 或 admin"}), 400
+    if not COGNITO_USER_POOL_ID:
+        return jsonify({"error": "未配置 Cognito 用户池，无法创建用户"}), 500
+    try:
+        resp = cognito_idp.admin_create_user(
+            UserPoolId=COGNITO_USER_POOL_ID,
+            Username=email,
+            UserAttributes=[
+                {"Name": "email", "Value": email},
+                {"Name": "email_verified", "Value": "true"},
+            ],
+            DesiredDeliveryMediums=["email"],
+        )
+    except ClientError as exc:
+        error = exc.response.get("Error", {})
+        if error.get("Code") == "UsernameExistsException":
+            return jsonify({"error": f"邮箱 {email} 已存在（Cognito 中已有该用户），可直接在列表中管理"}), 409
+        return jsonify({"error": f"Cognito 创建用户失败：{error.get('Message') or error.get('Code')}"}), 502
+    attributes = {a["Name"]: a["Value"] for a in resp.get("User", {}).get("Attributes", [])}
+    sub = attributes.get("sub")
+    if not sub:
+        return jsonify({"error": "Cognito 已创建用户但未返回用户标识(sub)，请到 Cognito 控制台核对"}), 502
+    now = _now_iso()
+    try:
+        # 管理员显式添加无需再走待激活审批,直接激活;注册时间取当前
+        user_table.put_item(Item={
+            "sub": sub,
+            "email": email,
+            "status": "active",
+            "role": role,
+            "created_at": now,
+            "updated_at": now,
+        })
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        return jsonify({
+            "error": f"Cognito 用户已创建并发出邀请邮件，但本系统用户表写入失败（{code}），"
+                     "请检查 DynamoDB 权限后到 Cognito 控制台核对，必要时重新创建",
+        }), 502
+    return jsonify({"ok": True, "email": email, "sub": sub})
 
 
 @app.route("/api/admin/users")

@@ -7,9 +7,12 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
 {% endblock %}
 {% block content %}
 <div class="card">
-  <h2>用户管理</h2>
+  <div style="display:flex;align-items:center;justify-content:space-between">
+    <h2 style="margin:0">用户管理</h2>
+    <button type="button" class="btn btn-primary btn-sm" onclick="openCreateUserModal()">新增用户</button>
+  </div>
   <p style="font-size:.82rem;color:#94a3b8;margin-bottom:14px">
-    新用户通过登录页自助注册后处于「待激活」状态，激活后方可使用系统。
+    新用户由管理员在下方创建（也可在 Cognito 控制台创建），邀请邮件含临时密码，首次登录需改密；管理员创建的用户立即处于「已激活」状态。
   </p>
   {% if users %}
   <table>
@@ -69,6 +72,47 @@ td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; }
 /* 停用/取消管理员:居中模态框确认(设计 v3 §3.10,替代浏览器原生 confirm) */
 function confirmUserAction(formId, title, message) {
   uiConfirm({ title: title, danger: true, okLabel: '确定', formId: formId, message: message });
+}
+/* 新增用户:复用 openModal/.modal-card 居中模态框,fetch 提交,错误显示在框内 */
+function openCreateUserModal() {
+  openModal(
+    '<div class="modal-title">新增用户</div>' +
+    '<form id="createUserForm" onsubmit="return submitCreateUser()">' +
+    '<div class="modal-field"><label>邮箱（必填）</label>' +
+    '<input class="modal-input" type="email" name="email" required maxlength="254" placeholder="user@example.com"></div>' +
+    '<div class="modal-field"><label>角色</label>' +
+    '<select class="modal-input" name="role">' +
+    '<option value="user" selected>普通用户</option>' +
+    '<option value="admin">管理员</option></select></div>' +
+    '<div class="modal-body" style="margin-bottom:12px">邀请邮件将发送到该邮箱，含临时密码，首次登录需改密。</div>' +
+    '<div id="createUserError" style="display:none;color:#dc2626;font-size:.82rem;margin-bottom:12px"></div>' +
+    '<div class="modal-btns">' +
+    '<button type="button" class="btn-ghost btn" onclick="closeModal()">取消</button>' +
+    '<button type="submit" class="btn btn-primary">创建并发送邀请</button>' +
+    '</div></form>'
+  );
+}
+function submitCreateUser() {
+  var form = document.getElementById('createUserForm');
+  if (!form.reportValidity()) { return false; }
+  var errBox = document.getElementById('createUserError');
+  errBox.style.display = 'none';
+  var btn = form.querySelector('button[type="submit"]');
+  btn.disabled = true;
+  fetch('/admin/users/create', { method: 'POST', body: new FormData(form) })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.ok) { window.location.reload(); return; }
+      errBox.textContent = d.error || '创建失败，请重试';
+      errBox.style.display = 'block';
+      btn.disabled = false;
+    })
+    .catch(function () {
+      errBox.textContent = '网络错误，请重试';
+      errBox.style.display = 'block';
+      btn.disabled = false;
+    });
+  return false;
 }
 </script>
 {% endblock %}
