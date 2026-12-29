@@ -65,6 +65,10 @@ class CompilerContext:
 
     # Soft penalty terms (to be summed into objective)
     convenience_penalties: list[Any] = field(default_factory=list)
+    # 各罚分项的可达上界(bool 变量 × 非负系数,上界=系数),与
+    # convenience_penalties 逐项对齐;solver 据此求和得出目标变量上界,
+    # 不再硬编码(2026-12-30 审查应修-2)。
+    convenience_penalty_bounds: list[int] = field(default_factory=list)
     cost_terms: list[Any] = field(default_factory=list)
 
     # Lookup helpers
@@ -414,6 +418,16 @@ def _build_seat_usage_vars(ctx: CompilerContext):
 # === Constraint Handlers ===
 
 
+def _add_convenience_penalty(ctx: CompilerContext, expr, bound: int) -> None:
+    """追加一项便利度罚分,并记录其可达上界(变量均为 0/1,上界=系数)。
+
+    solver 的 total_conv 目标变量上界由各项实际上界求和得出;
+    新增罚分项必须走本函数,否则触发 solver 的防御性放大上界。
+    """
+    ctx.convenience_penalties.append(expr)
+    ctx.convenience_penalty_bounds.append(max(0, int(bound)))
+
+
 def _handle_must_attend(ctx: CompilerContext, c: ConstraintIR):
     pass  # Already handled by filter_active_persons before unit building
 
@@ -704,7 +718,7 @@ def _handle_forbidden_for_subset(ctx: CompilerContext, c: ConstraintIR):
             if c.kind == ConstraintKind.HARD:
                 _block_candidate(ctx, ui, pi, c, f"航班为廉航且口岸 {port} 存在替代航班")
             else:
-                ctx.convenience_penalties.append(ctx.x[ui][pi] * weight)
+                _add_convenience_penalty(ctx, ctx.x[ui][pi] * weight, weight)
 
 
 def _handle_prefer_match(ctx: CompilerContext, c: ConstraintIR):
@@ -718,7 +732,7 @@ def _handle_prefer_match(ctx: CompilerContext, c: ConstraintIR):
             for pi in range(len(ctx.flight_pairs)):
                 port = ctx.pair_port.get(pi, "")
                 if port and port != u.city:
-                    ctx.convenience_penalties.append(ctx.x[ui][pi] * weight)
+                    _add_convenience_penalty(ctx, ctx.x[ui][pi] * weight, weight)
     elif "同属地城市尽量同航班" in c.params.get("prefer", ""):
         # Soft: for each city, pick a "majority pair" and penalize deviations
         # Uses O(units * pairs) variables instead of O(units^2 * pairs^2)
@@ -737,7 +751,7 @@ def _handle_prefer_match(ctx: CompilerContext, c: ConstraintIR):
                     not_same = ctx.model.new_bool_var(f"nsame_{rep}_{other}_{pi}")
                     # not_same >= x[other][pi] - x[rep][pi]
                     ctx.model.add(not_same >= ctx.x[other][pi] - ctx.x[rep][pi])
-                    ctx.convenience_penalties.append(not_same * (weight // 2))
+                    _add_convenience_penalty(ctx, not_same * (weight // 2), weight // 2)
 
 
 def _handle_prefer_attr_window(ctx: CompilerContext, c: ConstraintIR):

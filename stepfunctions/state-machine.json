@@ -1,5 +1,5 @@
 {
-  "Comment": "CYTS 排班: pandas 直接提取 + LLM 约束提取 -> 人工审核 -> CP-SAT 求解",
+  "Comment": "CYTS 排班: pandas 直接提取 + LLM 约束提取 -> 人工审核 -> CP-SAT 求解；solve_result.json 由 Solver Lambda 落盘,状态机不拼 JSON",
   "QueryLanguage": "JSONata",
   "StartAt": "ExtractResources",
   "States": {
@@ -161,25 +161,13 @@
     },
     "Solve": {
       "Type": "Task",
+      "Comment": "solve_result.json 与 CSV 均由 Solver Lambda 用 json.dumps 落盘；状态机不再字符串拼接 JSON，原因文本无需转义（2026-12-30 审查应修-3）。INFEASIBLE 同样落盘后进入决策等待，让用户重新调整。",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Arguments": {
         "FunctionName": "__SOLVER_LAMBDA_ARN__",
         "Payload": {
           "session_id": "{% $sessionId %}"
         }
-      },
-      "Assign": {
-        "solveStatus": "{% $states.result.Payload.status %}",
-        "numAssigned": "{% $states.result.Payload.num_assigned ? $states.result.Payload.num_assigned : 0 %}",
-        "numUnassigned": "{% $states.result.Payload.num_unassigned ? $states.result.Payload.num_unassigned : 0 %}",
-        "unassignedList": "{% $states.result.Payload.unassigned ? $states.result.Payload.unassigned : [] %}",
-        "convenienceScore": "{% $states.result.Payload.convenience_score ? $states.result.Payload.convenience_score : 0 %}",
-        "costScore": "{% $states.result.Payload.cost_score %}",
-        "costComplete": "{% $states.result.Payload.cost_complete = false ? false : true %}",
-        "costOptimization": "{% $states.result.Payload.cost_optimization ? $states.result.Payload.cost_optimization : 'optimized' %}",
-        "costReason": "{% $states.result.Payload.cost_reason ? $states.result.Payload.cost_reason : '' %}",
-        "solveMessage": "{% $states.result.Payload.message ? $states.result.Payload.message : '' %}",
-        "solveReasons": "{% $states.result.Payload.reasons_text ? $states.result.Payload.reasons_text : '' %}"
       },
       "Retry": [
         {
@@ -192,39 +180,6 @@
           "BackoffRate": 2
         }
       ],
-      "Next": "CheckSolveResult"
-    },
-    "CheckSolveResult": {
-      "Type": "Choice",
-      "Choices": [
-        {
-          "Condition": "{% $solveStatus = 'INFEASIBLE' %}",
-          "Next": "SaveInfeasibleStatus"
-        }
-      ],
-      "Default": "SaveSolveStatus"
-    },
-    "SaveSolveStatus": {
-      "Type": "Task",
-      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
-      "Arguments": {
-        "Bucket": "__BUCKET__",
-        "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
-        "Body": "{% \"{\\\"status\\\":\\\"\" & $solveStatus & \"\\\",\\\"num_assigned\\\":\" & $numAssigned & \",\\\"num_unassigned\\\":\" & $numUnassigned & \",\\\"unassigned\\\":\" & $string($unassignedList) & \",\\\"convenience_score\\\":\" & $convenienceScore & \",\\\"cost_score\\\":\" & $string($costScore) & \",\\\"cost_complete\\\":\" & $string($costComplete) & \",\\\"cost_optimization\\\":\\\"\" & $costOptimization & \"\\\",\\\"cost_reason\\\":\\\"\" & $costReason & \"\\\"}\" %}",
-        "ContentType": "application/json"
-      },
-      "Next": "WaitForReviewDecision"
-    },
-    "SaveInfeasibleStatus": {
-      "Type": "Task",
-      "Comment": "INFEASIBLE 不再直接 Fail，而是写状态后回到决策等待，让用户重新调整",
-      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
-      "Arguments": {
-        "Bucket": "__BUCKET__",
-        "Key": "{% \"sessions/\" & $sessionId & \"/solve_result.json\" %}",
-        "Body": "{% \"{\\\"status\\\":\\\"INFEASIBLE\\\",\\\"num_assigned\\\":0,\\\"convenience_score\\\":0,\\\"cost_score\\\":0,\\\"message\\\":\\\"\" & $solveMessage & \"\\\",\\\"infeasible_reasons\\\":\\\"\" & $solveReasons & \"\\\"}\" %}",
-        "ContentType": "application/json"
-      },
       "Next": "WaitForReviewDecision"
     },
     "WaitForReviewDecision": {

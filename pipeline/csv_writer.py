@@ -154,11 +154,14 @@ def _evaluate_rule(
             batch = default_batch
         pool_physical: list[str] = []
         for fid, fattrs in flight_attrs.items():
-            if fattrs.get("方向") != "去程":
-                continue
+            # 与编译器 _handle_pool_capacity_with_tolerance 同分组:
+            # (口岸, 批次) 全方向聚池,去程回程同一池(2026-12-28 口径修订)。
             if _normalise_port(fattrs.get("口岸", "")) != out_port:
                 continue
-            if fattrs.get("批次", default_batch) != batch:
+            member_batch = fattrs.get("批次", default_batch)
+            if member_batch is None:
+                member_batch = default_batch
+            if member_batch != batch:
                 continue
             if view is not None:
                 for physical_id in view.flight_legs.get(fid, []):
@@ -705,8 +708,8 @@ def _unassigned_row(
 ) -> dict[str, Any]:
     """未分配人员行:航班/舱位列留空,以求解状态列显性标记。
 
-    原因取自候选阻断明细(每个候选均被硬规则阻断);容量不足时没有逐人
-    阻断记录,统一写「机位不足」。
+    原因取自候选阻断明细(每个候选均被硬规则阻断,由 solver 汇总进
+    UnassignedPerson.reason);容量不足时没有逐人阻断记录,写兜底文案。
     """
     detail = getattr(unassigned, "reason", "") or ""
     reason = detail or "机位不足或候选均被阻断,未能分配"

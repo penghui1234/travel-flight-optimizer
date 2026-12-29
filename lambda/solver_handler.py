@@ -20,6 +20,20 @@ BUCKET = os.environ["BUCKET"]
 sys.path.insert(0, "/var/task")
 
 
+def _upload_solve_result(session_id, payload):
+    """solve_result.json 由 Solver 用 json.dumps 落盘(2026-12-30 审查应修-3)。
+
+    状态机不再字符串拼接该文件:原因文本(用户可编辑的规则描述)含引号/
+    换行时旧拼接会产出非法 JSON,拖垮结果页;json.dumps 全量转义根治。
+    """
+    s3.put_object(
+        Bucket=BUCKET,
+        Key=f"sessions/{session_id}/solve_result.json",
+        Body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        ContentType="application/json",
+    )
+
+
 def _assert_preflight_allows_solve(session_id, tmpdir):
     """服务端求解门禁:预检报告存在时,未解除阻断项/缺价模式不得求解。
 
@@ -133,7 +147,7 @@ def handler(event, context):
                 f"审核资源不是有效的标准资源 schema，Solver 拒绝执行：{e}"
             ) from e
 
-        # 每阶段求解时间上限（两阶段，总耗时约 2x + 模型构建/上传开销）。
+        # 每阶段求解时间上限（人数/便利度/成本三阶段，总耗时约 3x + 模型构建/上传开销）。
         # 默认 300s/阶段，配合 Lambda 900s 超时为大数据集留足空间；
         # 可用环境变量 SOLVER_TIME_LIMIT_SEC 调整。
         time_limit = float(os.environ.get("SOLVER_TIME_LIMIT_SEC", "300"))
@@ -159,10 +173,24 @@ def handler(event, context):
             stats_key = f"{prefix}/stats.csv"
             s3.upload_file(str(sol_path), BUCKET, solution_key)
             s3.upload_file(str(stats_path), BUCKET, stats_key)
-            reasons_text = "；".join(
-                part.replace("\\", "／").replace('"', "“").replace("\\n", "；")
-                for part in result.reasons
-            )
+            # 原因文本无需再为字符串拼接转义:json.dumps 全量转义。
+            reasons_text = "；".join(result.reasons)
+            _upload_solve_result(session_id, {
+                "status": "INFEASIBLE",
+                "num_assigned": 0,
+                "num_unassigned": 0,
+                "unassigned": [],
+                "convenience_score": 0,
+                "cost_score": 0,
+                "cost_complete": True,
+                "cost_optimization": "not_run_infeasible",
+                "cost_reason": "",
+                "message": result.message,
+                "infeasible_reasons": reasons_text,
+                "violated_constraints": result.violated_constraints,
+                "solution_key": solution_key,
+                "stats_key": stats_key,
+            })
             return {
                 "status": "INFEASIBLE",
                 "message": result.message,
@@ -179,6 +207,10 @@ def handler(event, context):
             }
 
         # 写 CSV 到 /tmp，再上传 S3
+        unassigned_payload = [
+            {"person_id": u.person_id, "unit_id": u.unit_id, "reason": u.reason}
+            for u in result.unassigned
+        ]
         sol_path = tmpdir / "solution.csv"
         stats_path = tmpdir / "stats.csv"
         write_solution_csv(
@@ -201,14 +233,25 @@ def handler(event, context):
         s3.upload_file(str(sol_path), BUCKET, solution_key)
         s3.upload_file(str(stats_path), BUCKET, stats_key)
 
+        _upload_solve_result(session_id, {
+            "status": result.status,
+            "num_assigned": len(result.assignments),
+            "num_unassigned": len(result.unassigned),
+            "unassigned": unassigned_payload,
+            "convenience_score": result.convenience_score,
+            "cost_score": result.cost_score,
+            "cost_complete": result.cost_complete,
+            "cost_optimization": result.cost_optimization,
+            "cost_reason": result.cost_reason,
+            "solution_key": solution_key,
+            "stats_key": stats_key,
+        })
+
         return {
             "status": result.status,
             "num_assigned": len(result.assignments),
             "num_unassigned": len(result.unassigned),
-            "unassigned": [
-                {"person_id": u.person_id, "unit_id": u.unit_id}
-                for u in result.unassigned
-            ],
+            "unassigned": unassigned_payload,
             "convenience_score": result.convenience_score,
             "cost_score": result.cost_score,
             "cost_complete": result.cost_complete,

@@ -118,14 +118,18 @@ _JWKS_CACHE_EXPIRES = 0
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def _load_s3_json(key):
-    """Load and JSON-parse an S3 object. Returns None if not found."""
+    """Load and JSON-parse an S3 object. Returns None if not found.
+
+    产物损坏(非法 JSON)同样按 None 降级,与首页 _list_sessions 的容错对齐,
+    详情页/结果页/API 不再因损坏 solve_result.json 抛 500(2026-12-30 审查应修)。
+    """
     try:
         body = s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
         data = json.loads(body)
         if isinstance(data, str):
             data = json.loads(data)
         return data
-    except ClientError:
+    except (ClientError, json.JSONDecodeError):
         return None
 
 
@@ -565,12 +569,6 @@ def _authenticate_request():
 @app.before_request
 def _before_request_auth():
     return _authenticate_request()
-
-    try:
-        r = sfn.describe_execution(executionArn=execution_arn)
-        return r["status"]
-    except Exception:
-        return "UNKNOWN"
 
 
 def _get_failure_info(sid, meta):

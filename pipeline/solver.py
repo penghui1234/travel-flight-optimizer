@@ -1,10 +1,11 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
-"""CP-SAT solver with lexicographic two-stage optimization.
+"""CP-SAT solver with lexicographic multi-stage optimization.
 
-Stage 1: Minimize convenience penalty (出行便利).
-Stage 2: Fix convenience within epsilon, minimize cost.
+Stage 1: Minimize unassigned headcount (尽量分配).
+Stage 2: Fix headcount, minimize convenience penalty (出行便利).
+Stage 3: Fix convenience within epsilon, minimize cost.
 
 If infeasible, runs a diagnostic pass to find minimal violated constraint set.
 """
@@ -20,12 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from ortools.sat.python import cp_model
-
-# 未分配罚分:按 unit 人数计,必须大于任何可达便利度惩罚总和,
-# 保证「尽量分配」词序优先于「出行便利」。便利单人惩罚上限约 1e5,取 1e6。
-_UNASSIGNED_WEIGHT_PER_PERSON = 1_000_000
-# 阶段一目标上界:人数上限给足(100 万人)+ 便利度总和上限 1e7。
-_STAGE1_OBJECTIVE_UB = 10**12 + 10_000_000
 
 
 def _configure(solver: "cp_model.CpSolver", time_limit_sec: float) -> None:
@@ -168,6 +163,9 @@ class UnassignedPerson:
 
     person_id: str
     unit_id: str
+    # 候选全部被硬规则阻断时的逐对阻断明细;容量不足等无逐人记录时为
+    # 空串,由结果层写兜底文案(2026-12-30 审查应修-5)。
+    reason: str = ""
 
 
 @dataclass
@@ -200,27 +198,33 @@ def solve(
     time_limit_sec: float = 90.0,
     effective_config: EffectiveConfig | None = None,
 ) -> Solution | InfeasibilityReport:
-    """Run the two-stage solver.
+    """Run the lexicographic multi-stage solver.
 
-    尽量分配口径:阶段一先最大化已分配人数(按 unit 人数计),
-    已分配者之间再按便利度优化;阶段二在人数与便利度不劣化的前提下压成本。
+    尽量分配口径:真两阶段词典序(2026-12-30 审查应修-1/2)——
+    阶段一只最小化未分配人数(按 unit 人数计),固定其结果后
+    阶段二再优化便利度,阶段三在人数与便利度不劣化的前提下压成本。
+    不再依赖「1e6/人权重 > 便利度摆幅」的估算:大规模软罚下
+    加权目标会出现「少分 1 人换便利度」的反常最优,真词典序不会。
     """
     config = effective_config or EffectiveConfig()
     effective_constraints = applicable_constraints(constraints, config)
     ctx = compile_model(effective_constraints, resources, config)
 
-    # Stage 1: maximize assigned headcount first, then minimize convenience.
     model = ctx.model
     has_conv = len(ctx.convenience_penalties) > 0
     if has_conv:
-        total_conv = model.new_int_var(0, 10_000_000, "total_convenience")
+        # total_conv 上界 = 各罚分项实际上界求和(编译器逐项记录),
+        # 不硬编码,杜绝「罚分总和超上界 → 整模型误报不可行」。
+        if len(ctx.convenience_penalty_bounds) == len(ctx.convenience_penalties):
+            conv_ub = max(1, sum(ctx.convenience_penalty_bounds))
+        else:
+            # 防御:上界记录缺失时放大到不可达值,绝不因上界触顶误报。
+            conv_ub = 10**15
+        total_conv = model.new_int_var(0, conv_ub, "total_convenience")
         model.add(total_conv == sum(ctx.convenience_penalties))
     else:
         total_conv = None
-        has_conv = False
 
-    # 未分配罚分按 unit 人数计,权重大于一切可达便利度分总和:
-    # 单人便利惩罚最大约 100000(见 compiler 软约束实现),按 1e6/人 留一个数量级余量。
     unit_sizes = [len(unit.person_ids) for unit in ctx.units]
     total_unassigned = model.new_int_var(0, max(1, sum(unit_sizes)), "total_unassigned")
     model.add(
@@ -228,12 +232,9 @@ def solve(
             var * size for var, size in zip(ctx.unassigned, unit_sizes)
         )
     )
-    stage1 = model.new_int_var(0, _STAGE1_OBJECTIVE_UB, "stage1_objective")
-    stage1_terms = [total_unassigned * _UNASSIGNED_WEIGHT_PER_PERSON]
-    if has_conv:
-        stage1_terms.append(total_conv)
-    model.add(stage1 == sum(stage1_terms))
-    model.minimize(stage1)
+
+    # Stage 1: 只最小化未分配人数(词典序第一优先,不含便利度项)。
+    model.minimize(total_unassigned)
 
     solver = cp_model.CpSolver()
     _configure(solver, time_limit_sec)
@@ -248,19 +249,33 @@ def solve(
             message=f"Solver returned status: {solver.status_name(status)}",
         )
 
-    conv_score = int(solver.value(total_conv)) if has_conv else 0
     unassigned_score = int(solver.value(total_unassigned))
 
     # 完全无人可分的极端情形才按不可行提示;仍有可分配人员时正常出结果。
     if ctx.units and unassigned_score >= sum(unit_sizes):
         return _diagnose_zero_assignment(ctx, effective_constraints, resources)
 
-    # Stage 2: 已分配人数不得减少、便利度不得劣化,再压成本。
+    # Stage 2: 固定已分配人数(不得减少),再最小化便利度。
     model.add(total_unassigned <= unassigned_score)
+    conv_score = 0
+    conv_solver = solver
+    conv_status = status
     if has_conv:
-        model.add(total_conv <= conv_score + epsilon)
+        conv_score = int(solver.value(total_conv))
+        model.minimize(total_conv)
+        conv_solver = cp_model.CpSolver()
+        _configure(conv_solver, time_limit_sec)
+        conv_status = conv_solver.solve(model)
+        if conv_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            conv_score = int(conv_solver.value(total_conv))
+            model.add(total_conv <= conv_score + epsilon)
+        else:
+            # 理论上不会发生(仅追加上界约束);回退阶段一解继续压成本。
+            conv_solver = solver
+            conv_status = status
 
-    # Build cost objective.缺价时禁止构造部分成本目标,也绝不返回 0 元最优。
+    # Stage 3(成本):人数与便利度不劣化,再压成本。
+    # 缺价时禁止构造部分成本目标,也绝不返回 0 元最优。
     cost_complete, cost_reason, cost_terms = _build_cost_model(ctx, config)
     has_cost = cost_complete and len(cost_terms) > 0
     if has_cost:
@@ -274,7 +289,7 @@ def solve(
     _configure(solver2, time_limit_sec)
     status2 = solver2.solve(model)
 
-    final_solver = solver2 if status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE) else solver
+    final_solver = solver2 if status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE) else conv_solver
 
     # Extract solution
     assignments = _extract_assignments(ctx, final_solver)
@@ -398,14 +413,44 @@ def _extract_assignments(ctx: CompilerContext, solver) -> list[Assignment]:
     return assignments
 
 
+def _unit_blocked_reason(
+    ctx: CompilerContext, unit: "Unit", pair_ids: list[str]
+) -> str:
+    """该 unit 全部候选均被硬规则阻断时,汇总逐对阻断明细;否则返回空串。
+
+    存在未被阻断的候选(未分配源于机位不足等)时没有逐人阻断记录,
+    返回空串,由结果层写兜底文案。
+    """
+    if not pair_ids:
+        return ""
+    details = []
+    for pair_id in pair_ids:
+        reasons = ctx.candidate_failures.get((unit.id, pair_id), [])
+        if not reasons:
+            return ""
+        details.append(f"{pair_id}[{'; '.join(reasons)}]")
+    return (
+        f"{len(pair_ids)}/{len(pair_ids)} 个候选航班对均被硬规则阻断:"
+        + "；".join(details)
+    )
+
+
 def _extract_unassigned(ctx: CompilerContext, solver) -> list[UnassignedPerson]:
-    """按 unassigned 指示变量收集未分配人员(按 unit 人数展开)。"""
+    """按 unassigned 指示变量收集未分配人员(按 unit 人数展开)。
+
+    候选全被阻断的 unit 把编译期 candidate_failures 明细带进 reason
+    (2026-12-30 审查应修-5,原因列不再是恒为兜底文案的死链)。
+    """
+    pair_ids = [pair.id for pair in ctx.flight_pairs]
     people: list[UnassignedPerson] = []
     for ui, unit in enumerate(ctx.units):
         if ui >= len(ctx.unassigned) or not solver.value(ctx.unassigned[ui]):
             continue
+        reason = _unit_blocked_reason(ctx, unit, pair_ids)
         for pid in unit.person_ids:
-            people.append(UnassignedPerson(person_id=pid, unit_id=unit.id))
+            people.append(
+                UnassignedPerson(person_id=pid, unit_id=unit.id, reason=reason)
+            )
     return people
 
 
@@ -534,7 +579,8 @@ def solve_from_session(session_dir: str | Path) -> dict:
             "num_assigned": len(result.assignments),
             "num_unassigned": len(result.unassigned),
             "unassigned": [
-                {"person_id": u.person_id, "unit_id": u.unit_id}
+                {"person_id": u.person_id, "unit_id": u.unit_id,
+                 "reason": u.reason}
                 for u in result.unassigned
             ],
             "assignments": [
