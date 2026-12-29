@@ -163,8 +163,8 @@ class UnassignedPerson:
 
     person_id: str
     unit_id: str
-    # 候选全部被硬规则阻断时的逐对阻断明细;容量不足等无逐人记录时为
-    # 空串,由结果层写兜底文案(2026-12-30 审查应修-5)。
+    # 候选被硬规则阻断的明细(全部或部分阻断均展示,按原因聚合);
+    # 无任何阻断记录时为空串,由结果层写兜底文案(2026-12-30 审查应修-5)。
     reason: str = ""
 
 
@@ -416,29 +416,42 @@ def _extract_assignments(ctx: CompilerContext, solver) -> list[Assignment]:
 def _unit_blocked_reason(
     ctx: CompilerContext, unit: "Unit", pair_ids: list[str]
 ) -> str:
-    """该 unit 全部候选均被硬规则阻断时,汇总逐对阻断明细;否则返回空串。
+    """汇总该 unit 的候选阻断明细;无任何阻断记录时返回空串(走兜底文案)。
 
-    存在未被阻断的候选(未分配源于机位不足等)时没有逐人阻断记录,
-    返回空串,由结果层写兜底文案。
+    全部候选被阻断:逐类原因+影响候选数;部分候选被阻断:同样给出
+    阻断明细并注明其余候选因机位不足未能分配(1224 核验口径:
+    未分配原因列要能看到真实阻断明细)。
     """
     if not pair_ids:
         return ""
-    details = []
+    by_reason: dict[str, list[str]] = {}
     for pair_id in pair_ids:
         reasons = ctx.candidate_failures.get((unit.id, pair_id), [])
-        if not reasons:
-            return ""
-        details.append(f"{pair_id}[{'; '.join(reasons)}]")
+        if reasons:
+            by_reason.setdefault("; ".join(reasons), []).append(pair_id)
+    if not by_reason:
+        return ""
+    parts = [
+        f"{reason}({len(pairs)} 个候选:{', '.join(pairs)})"
+        for reason, pairs in by_reason.items()
+    ]
+    blocked_count = sum(len(pairs) for pairs in by_reason.values())
+    if blocked_count == len(pair_ids):
+        return (
+            f"{blocked_count}/{len(pair_ids)} 个候选航班对均被硬规则阻断:"
+            + "；".join(parts)
+        )
     return (
-        f"{len(pair_ids)}/{len(pair_ids)} 个候选航班对均被硬规则阻断:"
-        + "；".join(details)
+        f"{blocked_count}/{len(pair_ids)} 个候选航班对被硬规则阻断:"
+        + "；".join(parts)
+        + "；其余候选因机位不足未能分配"
     )
 
 
 def _extract_unassigned(ctx: CompilerContext, solver) -> list[UnassignedPerson]:
     """按 unassigned 指示变量收集未分配人员(按 unit 人数展开)。
 
-    候选全被阻断的 unit 把编译期 candidate_failures 明细带进 reason
+    候选有阻断记录的 unit 把编译期 candidate_failures 明细带进 reason
     (2026-12-30 审查应修-5,原因列不再是恒为兜底文案的死链)。
     """
     pair_ids = [pair.id for pair in ctx.flight_pairs]
