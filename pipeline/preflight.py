@@ -63,7 +63,8 @@ GATE_OPTION_MEANINGS: dict[str, dict[str, dict[str, str]]] = {
     "capacity_basis_unconfirmed": {
         "reserved_plus_extra_remark_priority": {
             "label": "已预订+计划追加，备注优先（当前客户确认口径）",
-            "meaning": "可用机位=已预订团位+计划追加机位;备注「剩余N个公务舱」的舱位可用数=N;"
+            "meaning": "可用机位=已预订团位+计划追加机位;备注「剩余N个公务舱」的舱位可用数=N,"
+            "备注「已没有公务舱」可用数=0(2026-12-30拍板);"
             "已预订与追加均空的舱位不可用并从候选排除;总承运人数不参与计算",
             "consequence": "按客户 2026-12-29 确认口径执行;无预订/追加数据的舱位不可分配",
         },

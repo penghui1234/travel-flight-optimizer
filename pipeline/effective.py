@@ -321,10 +321,16 @@ def _pair_capacity_value(
 _REMARK_REMAINING_ATTRS = {"C": "备注剩余公务舱"}
 # 旧资源文档没有结构化属性时,从备注原文按同一规则补提取。
 _REMARK_BUSINESS_REMAINING_RE = re.compile(r"剩余\s*(\d+)\s*个\s*公务舱")
+# 备注「已没有公务舱」及同义写法(2026-12-30 客户拍板):公务舱可用数 0;
+# 备注全文含数字时不按本规则匹配,避免与数量表述冲突。
+_REMARK_BUSINESS_SOLD_OUT_RE = re.compile(r"(?:已(?:经)?)?(?:没有|无)\s*公务舱")
 
 
 def _pair_remark_remaining(pair: Any, cabin: str) -> int | None:
-    """读取 Pair 备注中的公务舱剩余机位;优先结构化属性,回退备注原文。"""
+    """读取 Pair 备注中的公务舱可用数;优先结构化属性,回退备注原文。
+
+    「剩余 N 个公务舱」→ N;「已没有公务舱」「已无公务舱」「没有公务舱」→ 0。
+    """
     attr_name = _REMARK_REMAINING_ATTRS.get(cabin)
     if attr_name is None:
         return None
@@ -335,10 +341,13 @@ def _pair_remark_remaining(pair: Any, cabin: str) -> int | None:
     remark = attrs.get("备注")
     if remark is None:
         return None
-    match = _REMARK_BUSINESS_REMAINING_RE.search(str(remark))
-    if not match:
-        return None
-    return int(match.group(1))
+    text = str(remark)
+    match = _REMARK_BUSINESS_REMAINING_RE.search(text)
+    if match:
+        return int(match.group(1))
+    if _REMARK_BUSINESS_SOLD_OUT_RE.search(text) and not re.search(r"\d", text):
+        return 0
+    return None
 
 
 def _apply_available_capacity_formula(
@@ -353,6 +362,7 @@ def _apply_available_capacity_formula(
     新口径(仅 1224 多航段格式):
     - 备注「剩余 N 个公务舱」优先于一切公式:available_raw = N,
       同一备注值作用于该方案全部物理航段;
+      「已没有公务舱」等无数字售罄表述同样优先:available_raw = 0(2026-12-30 拍板);
     - 无备注舱位:available_raw = 已预订团位 + 计划追加机位,
       总承运人数不再参与计算,单侧空白按 0;
     - 已预订与追加均空白:该舱位不可用(capacities=None,候选层排除),
