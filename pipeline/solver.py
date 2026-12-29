@@ -21,6 +21,12 @@ from typing import Any
 
 from ortools.sat.python import cp_model
 
+# 未分配罚分:按 unit 人数计,必须大于任何可达便利度惩罚总和,
+# 保证「尽量分配」词序优先于「出行便利」。便利单人惩罚上限约 1e5,取 1e6。
+_UNASSIGNED_WEIGHT_PER_PERSON = 1_000_000
+# 阶段一目标上界:人数上限给足(100 万人)+ 便利度总和上限 1e7。
+_STAGE1_OBJECTIVE_UB = 10**12 + 10_000_000
+
 
 def _configure(solver: "cp_model.CpSolver", time_limit_sec: float) -> None:
     """统一配置求解器：时间上限 + 多线程并行搜索。
@@ -157,6 +163,14 @@ class Assignment:
 
 
 @dataclass
+class UnassignedPerson:
+    """未分配到航班的人员:出现在结果中,航班/舱位为空。"""
+
+    person_id: str
+    unit_id: str
+
+
+@dataclass
 class Solution:
     assignments: list[Assignment]
     convenience_score: int
@@ -165,6 +179,7 @@ class Solution:
     cost_complete: bool = True
     cost_optimization: str = "optimized"
     cost_reason: str = ""
+    unassigned: list[UnassignedPerson] = field(default_factory=list)
 
 
 @dataclass
@@ -185,21 +200,40 @@ def solve(
     time_limit_sec: float = 90.0,
     effective_config: EffectiveConfig | None = None,
 ) -> Solution | InfeasibilityReport:
-    """Run the two-stage solver."""
+    """Run the two-stage solver.
+
+    尽量分配口径:阶段一先最大化已分配人数(按 unit 人数计),
+    已分配者之间再按便利度优化;阶段二在人数与便利度不劣化的前提下压成本。
+    """
     config = effective_config or EffectiveConfig()
     effective_constraints = applicable_constraints(constraints, config)
     ctx = compile_model(effective_constraints, resources, config)
 
-    # Stage 1: minimize convenience penalties
+    # Stage 1: maximize assigned headcount first, then minimize convenience.
     model = ctx.model
     has_conv = len(ctx.convenience_penalties) > 0
     if has_conv:
         total_conv = model.new_int_var(0, 10_000_000, "total_convenience")
         model.add(total_conv == sum(ctx.convenience_penalties))
-        model.minimize(total_conv)
     else:
         total_conv = None
         has_conv = False
+
+    # 未分配罚分按 unit 人数计,权重大于一切可达便利度分总和:
+    # 单人便利惩罚最大约 100000(见 compiler 软约束实现),按 1e6/人 留一个数量级余量。
+    unit_sizes = [len(unit.person_ids) for unit in ctx.units]
+    total_unassigned = model.new_int_var(0, max(1, sum(unit_sizes)), "total_unassigned")
+    model.add(
+        total_unassigned == sum(
+            var * size for var, size in zip(ctx.unassigned, unit_sizes)
+        )
+    )
+    stage1 = model.new_int_var(0, _STAGE1_OBJECTIVE_UB, "stage1_objective")
+    stage1_terms = [total_unassigned * _UNASSIGNED_WEIGHT_PER_PERSON]
+    if has_conv:
+        stage1_terms.append(total_conv)
+    model.add(stage1 == sum(stage1_terms))
+    model.minimize(stage1)
 
     solver = cp_model.CpSolver()
     _configure(solver, time_limit_sec)
@@ -215,8 +249,14 @@ def solve(
         )
 
     conv_score = int(solver.value(total_conv)) if has_conv else 0
+    unassigned_score = int(solver.value(total_unassigned))
 
-    # Stage 2: fix convenience, minimize cost
+    # 完全无人可分的极端情形才按不可行提示;仍有可分配人员时正常出结果。
+    if ctx.units and unassigned_score >= sum(unit_sizes):
+        return _diagnose_zero_assignment(ctx, effective_constraints, resources)
+
+    # Stage 2: 已分配人数不得减少、便利度不得劣化,再压成本。
+    model.add(total_unassigned <= unassigned_score)
     if has_conv:
         model.add(total_conv <= conv_score + epsilon)
 
@@ -238,6 +278,7 @@ def solve(
 
     # Extract solution
     assignments = _extract_assignments(ctx, final_solver)
+    unassigned_people = _extract_unassigned(ctx, final_solver)
     if not cost_complete:
         cost_val = None
     elif has_cost and status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -261,6 +302,7 @@ def solve(
             )
         ),
         cost_reason=cost_reason,
+        unassigned=unassigned_people,
     )
 
 
@@ -356,6 +398,61 @@ def _extract_assignments(ctx: CompilerContext, solver) -> list[Assignment]:
     return assignments
 
 
+def _extract_unassigned(ctx: CompilerContext, solver) -> list[UnassignedPerson]:
+    """按 unassigned 指示变量收集未分配人员(按 unit 人数展开)。"""
+    people: list[UnassignedPerson] = []
+    for ui, unit in enumerate(ctx.units):
+        if ui >= len(ctx.unassigned) or not solver.value(ctx.unassigned[ui]):
+            continue
+        for pid in unit.person_ids:
+            people.append(UnassignedPerson(person_id=pid, unit_id=unit.id))
+    return people
+
+
+def _diagnose_zero_assignment(
+    ctx: CompilerContext,
+    constraints: list[ConstraintIR],
+    resources: ResourceSet,
+) -> InfeasibilityReport:
+    """完全无人可分的极端情形:保留不可行提示,附候选阻断诊断。
+
+    模型在尽量分配口径下恒可行,不再做最小冲突集删除诊断
+    (删除任何规则后模型仍可行,诊断失去意义)。
+    """
+    hard_constraints = [c for c in constraints if c.kind.value == "hard"]
+    active = filter_active_persons(resources.persons)
+    cabin_demand = {cabin: 0 for cabin in CABIN_NAMES}
+    for unit in ctx.units:
+        for cabin, count in unit.cabin_demand.items():
+            cabin_demand[cabin] += count
+
+    candidate_conflicts, candidate_conflict_details = _find_candidate_conflicts(ctx)
+    message = "当前规则与资源下没有可分配的人员,未生成任何有效分配。"
+    reasons = [message]
+    reasons.extend(candidate_conflicts)
+    reasons.append(
+        "涉及硬规则：" + "、".join(c.id for c in hard_constraints)
+    )
+    reasons.append(
+        "数据摘要：可排班人数="
+        f"{len(active)}，舱位需求 F/C/Y="
+        f"{cabin_demand['F']}/{cabin_demand['C']}/{cabin_demand['Y']}。"
+    )
+    reasons.append(
+        "请优先人工核对上述硬规则之间的组合关系、舱位限制和机位比例限制；"
+        "系统不会自动放宽或改写规则。"
+    )
+    return InfeasibilityReport(
+        violated_constraints=[c.id for c in hard_constraints],
+        message=message,
+        reasons=reasons,
+        core_constraints=[],
+        core_diagnosis_complete=False,
+        candidate_conflicts=candidate_conflicts,
+        candidate_conflict_details=candidate_conflict_details,
+    )
+
+
 def _diagnose_infeasibility(
     ctx: CompilerContext,
     constraints: list[ConstraintIR],
@@ -435,6 +532,11 @@ def solve_from_session(session_dir: str | Path) -> dict:
             "cost_optimization": result.cost_optimization,
             "cost_reason": result.cost_reason,
             "num_assigned": len(result.assignments),
+            "num_unassigned": len(result.unassigned),
+            "unassigned": [
+                {"person_id": u.person_id, "unit_id": u.unit_id}
+                for u in result.unassigned
+            ],
             "assignments": [
                 {
                     "person_id": a.person_id,

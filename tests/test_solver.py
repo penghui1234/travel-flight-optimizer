@@ -219,23 +219,26 @@ def test_linked_assignment_staff_follows_abo():
 
 
 def test_infeasible_minimal_conflict_set():
-    """客座率 10% 时全部机位取整为 0:最小冲突集恰为 {R4}。
+    """客座率 10% 时全部机位取整为 0:完全无人可分,保留不可行提示。
 
-    语义要点:撤掉引发不可行的那条规则(R4)后,模型恢复可行。
+    尽量分配口径(2026-12-30)下模型恒可行,不再做最小冲突集删除诊断;
+    语义要点变为:撤掉引发容量归零的规则(R4)后,全员恢复分配。
     """
     bad = _solve(demo_constraints(max_ratio=0.1), demo_resources())
     assert isinstance(bad, InfeasibilityReport)
-    assert bad.message
+    assert "没有可分配" in bad.message
     assert set(bad.violated_constraints) >= {"R4"}
-    assert bad.core_diagnosis_complete is True
-    assert [c.id for c in bad.core_constraints] == ["R4"]
+    assert bad.core_constraints == []
+    assert bad.core_diagnosis_complete is False
 
-    # 定义性检查:撤掉 R4 后恢复可行
+    # 定义性检查:撤掉 R4 后全员恢复分配
     recovered = _solve([c for c in demo_constraints(max_ratio=0.1) if c.id != "R4"],
                        demo_resources())
     assert isinstance(recovered, Solution)
+    assert len(recovered.assignments) == 4
+    assert not recovered.unassigned
 
-    # 只留 R4 仍然不可行(冲突集的最小性)
+    # 只留 R4 仍完全无人可分
     still_bad = _solve([c for c in demo_constraints(max_ratio=0.1) if c.id == "R4"],
                        demo_resources())
     assert isinstance(still_bad, InfeasibilityReport)

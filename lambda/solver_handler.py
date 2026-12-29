@@ -204,6 +204,11 @@ def handler(event, context):
         return {
             "status": result.status,
             "num_assigned": len(result.assignments),
+            "num_unassigned": len(result.unassigned),
+            "unassigned": [
+                {"person_id": u.person_id, "unit_id": u.unit_id}
+                for u in result.unassigned
+            ],
             "convenience_score": result.convenience_score,
             "cost_score": result.cost_score,
             "cost_complete": result.cost_complete,

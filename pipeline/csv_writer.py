@@ -636,6 +636,8 @@ def write_solution_csv(
                 "对应规则依据": evidence.get(a.person_id, {}).get("matched", ""),
                 "规则校验未通过": evidence.get(a.person_id, {}).get("failed", ""),
                 "未自动判定规则": evidence.get(a.person_id, {}).get("unknown", ""),
+                "求解状态": "已分配",
+                "未分配原因": "",
             }
             rows.append(row)
             continue
@@ -673,14 +675,95 @@ def write_solution_csv(
             "对应规则依据": evidence.get(a.person_id, {}).get("matched", ""),
             "规则校验未通过": evidence.get(a.person_id, {}).get("failed", ""),
             "未自动判定规则": evidence.get(a.person_id, {}).get("unknown", ""),
+            "求解状态": "已分配",
+            "未分配原因": "",
         })
 
     rows.sort(key=lambda r: (r["口岸"], r["去程航班"], r["舱位"], r["人员ID"]))
+    rows.extend(
+        sorted(
+            (
+                _unassigned_row(u, person_attrs.get(u.person_id, {}), new_format,
+                                constraints_source)
+                for u in solution.unassigned
+            ),
+            key=lambda r: r["人员ID"],
+        )
+    )
 
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else [])
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _unassigned_row(
+    unassigned: Any,
+    person_attrs: dict[str, Any],
+    new_format: bool,
+    constraints_source: str,
+) -> dict[str, Any]:
+    """未分配人员行:航班/舱位列留空,以求解状态列显性标记。
+
+    原因取自候选阻断明细(每个候选均被硬规则阻断);容量不足时没有逐人
+    阻断记录,统一写「机位不足」。
+    """
+    detail = getattr(unassigned, "reason", "") or ""
+    reason = detail or "机位不足或候选均被阻断,未能分配"
+    row = {
+        "人员ID": unassigned.person_id,
+        "城市群": person_attrs.get("城市群", ""),
+        "属地城市": person_attrs.get("属地城市", ""),
+        "户籍号": person_attrs.get("户籍号", ""),
+        "性质": person_attrs.get("性质", ""),
+        "身份": person_attrs.get("身份", ""),
+        "职级": person_attrs.get("职级", ""),
+        "批次": person_attrs.get("批次", ""),
+        "口岸": "",
+        "舱位": "",
+        "去程航班": "",
+        "去程航司": "",
+        "去程起飞": "",
+        "去程抵达": "",
+        "回程航班": "",
+        "回程航司": "",
+        "回程起飞": "",
+        "回程抵达": "",
+        "去程票价": "",
+        "去程税费": "",
+        "回程票价": "",
+        "回程税费": "",
+        "总费用": "",
+        "规则来源": constraints_source,
+        "对应规则依据": "",
+        "规则校验未通过": "",
+        "未自动判定规则": "未分配,不参与规则校验",
+        "求解状态": "未分配",
+        "未分配原因": reason,
+    }
+    if new_format:
+        row.update({
+            "方案序号": "",
+            "去程航段列表": "",
+            "回程航段列表": "",
+            "航司列表": "",
+            "成本完整": "",
+            "成本说明": "未分配,无成本",
+        })
+        # 新格式列序与已分配行保持一致。
+        order = list(row.keys())
+        for key in ("方案序号", "去程航段列表", "回程航段列表", "航司列表",
+                    "成本完整", "成本说明"):
+            order.remove(key)
+        insert_at = order.index("规则来源")
+        ordered = (
+            order[:insert_at]
+            + ["方案序号", "去程航段列表", "回程航段列表", "航司列表",
+               "成本完整", "成本说明"]
+            + order[insert_at:]
+        )
+        row = {key: row[key] for key in ordered}
+    return row
 
 
 def write_stats_csv(

@@ -39,6 +39,8 @@ from pipeline.resources import (
     filter_active_persons,
 )
 
+from factories import max_assigned_units, solve_max_assigned
+
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "itinerary-plan-1224.xlsx"
 
 
@@ -383,18 +385,17 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
     ]
     config = EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA, batch_default=1)
     ctx = compile_model(pool, resources, config)
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    # 单航司池不加 10:used=2人×2段=4 > 池容量 available 1+1=2(回程空白不可用)。
-    assert solver.solve(ctx.model) == cp_model.INFEASIBLE
+    # 单航司池不加 10:回程空白不可用不进池,池容量=两个去程 Leg 各 1 共 2;
+    # 1 人占 2 段恰好可行、2 人 used=4 超池,尽量分配口径下最多分 1 个单元。
+    assert max_assigned_units(ctx) == 1
 
-    # 第二个航司出现后,多航司池 +10 才可用。
+    # 第二个航司出现后,多航司池 +10 才可用,2 个单元全分。
     resources.legs[1].attrs["航司"] = "AF"
     resources.flights[1].attrs["航司集合"] = ["AF"]
     ctx2 = compile_model(pool, resources, config)
-    solver2 = cp_model.CpSolver()
-    solver2.parameters.max_time_in_seconds = 5
-    assert solver2.solve(ctx2.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    solver2, status2 = solve_max_assigned(ctx2)
+    assert status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert round(solver2.objective_value) == 2
 
     # 80% 硬上限优先:available=1 时 floor(0.8)=0,即使多航司池也不能突破。
     ratio = ConstraintIR(
@@ -402,9 +403,7 @@ def test_pool_tolerance_only_for_multi_airline_in_customer_formula():
         params={"max_ratio": 0.8}, description="80%", source="测试",
     )
     ctx3 = compile_model(pool + [ratio], resources, config)
-    solver3 = cp_model.CpSolver()
-    solver3.parameters.max_time_in_seconds = 5
-    assert solver3.solve(ctx3.model) == cp_model.INFEASIBLE
+    assert max_assigned_units(ctx3) == 0
 
 
 def test_pool_includes_outbound_and_return_legs():
@@ -442,18 +441,17 @@ def test_pool_includes_outbound_and_return_legs():
     ]
     config = EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA, batch_default=1)
     ctx = compile_model(pool, resources, config)
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    # 单航司池无弹性:去程2+回程2=4 > 容量1+1=2。
-    assert solver.solve(ctx.model) == cp_model.INFEASIBLE
+    # 单航司池无弹性:2 人去程2+回程2=4 > 容量1+1=2;
+    # 尽量分配口径下最多分 1 个单元(1 人 used=1+1=2 恰好可行)。
+    assert max_assigned_units(ctx) == 1
 
-    # 回程 Leg 换成第二家航司:多航司池 +10 生效。
+    # 回程 Leg 换成第二家航司:多航司池 +10 生效,2 个单元全分。
     resources.legs[1].attrs["航司"] = "AF"
     resources.flights[1].attrs["航司集合"] = ["AF"]
     ctx2 = compile_model(pool, resources, config)
-    solver2 = cp_model.CpSolver()
-    solver2.parameters.max_time_in_seconds = 5
-    assert solver2.solve(ctx2.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    solver2, status2 = solve_max_assigned(ctx2)
+    assert status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert round(solver2.objective_value) == 2
 
 
 # ── 批次硬匹配 ─────────────────────────────────────────────────────────────
@@ -473,18 +471,17 @@ def test_person_flight_batch_hard_match():
     resources = _resources([person], [leg, ret], [ob, rt], [pair])
     config = EffectiveConfig(batch_rule_enabled=True, batch_default=1)
     ctx = compile_model([], resources, config)
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    assert solver.solve(ctx.model) == cp_model.INFEASIBLE
+    # 批次不一致:唯一候选被阻断,最多分 0 个单元(尽量分配口径)。
+    assert max_assigned_units(ctx) == 0
 
     ob.attrs["批次"] = 1
     rt.attrs["批次"] = 1
     leg.attrs["批次"] = 1
     ret.attrs["批次"] = 1
     ctx2 = compile_model([], resources, config)
-    solver2 = cp_model.CpSolver()
-    solver2.parameters.max_time_in_seconds = 5
-    assert solver2.solve(ctx2.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    solver2, status2 = solve_max_assigned(ctx2)
+    assert status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert round(solver2.objective_value) == 1
 
 
 # ── AF1025 确认归并、来源证据、完整门禁与 Q1 范围 ───────────────────────────

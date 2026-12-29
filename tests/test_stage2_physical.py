@@ -39,6 +39,8 @@ from factories import (
     make_constraint,
     make_person,
     make_resources,
+    max_assigned_units,
+    solve_max_assigned,
 )
 
 
@@ -200,7 +202,9 @@ FEASIBLE = (cp_model.OPTIMAL, cp_model.FEASIBLE)
 def test_t1_shared_capacity_across_five_pairs():
     capacity = make_constraint("CAP", "hard", "capacity")
     assert _status([capacity], _shared_capacity_case(5, 5)) in FEASIBLE
-    assert _status([capacity], _shared_capacity_case(6, 5)) == cp_model.INFEASIBLE
+    # 尽量分配口径:6 人抢 5 机位 = 最多分 5 个单元,1 人未分配。
+    assert max_assigned_units(
+        compile_model([capacity], _shared_capacity_case(6, 5))) == 5
 
 
 # ── T2: 聚合 80% 只在物理总容量上取整 ───────────────────────────────────────
@@ -210,9 +214,10 @@ def test_t2_capacity_ratio_floors_once_on_physical_total():
     ratio = make_constraint(
         "RATIO", "hard", "capacity_ratio", params={"max_ratio": 0.8}
     )
-    # floor(5*0.8)=4:4 人可行、5 人无解。
+    # floor(5*0.8)=4:4 人可行、5 人时最多分 4 个单元(尽量分配口径)。
     assert _status([ratio], _shared_capacity_case(4, 5)) in FEASIBLE
-    assert _status([ratio], _shared_capacity_case(5, 5)) == cp_model.INFEASIBLE
+    assert max_assigned_units(
+        compile_model([ratio], _shared_capacity_case(5, 5))) == 4
 
 
 # ── T3: 旧重复等式回归 ──────────────────────────────────────────────────────
@@ -220,9 +225,9 @@ def test_t2_capacity_ratio_floors_once_on_physical_total():
 
 def test_t3_duplicate_pair_equalities_do_not_oversell_or_conflict():
     capacity = make_constraint("CAP", "hard", "capacity")
-    assert _status(
-        [capacity], _shared_capacity_case(2, 1, pair_count=2)
-    ) == cp_model.INFEASIBLE
+    # 共享机位 1、2 个单人单元:最多分 1 个单元,不会超卖也不冲突。
+    assert max_assigned_units(compile_model(
+        [capacity], _shared_capacity_case(2, 1, pair_count=2))) == 1
     assert _status(
         [capacity], _shared_capacity_case(3, 3, pair_count=2)
     ) in FEASIBLE
@@ -242,17 +247,16 @@ def test_t4_counts_actual_people_and_distinguishes_zero_from_unknown():
     returning = make_itinerary("IT-R", "北京", "回程", ["L2"])
     pair = make_new_pair("PAIR", "IT-O", "IT-R")
     resources = make_new_resources(persons, [leg, ret], [outbound, returning], [pair])
-    assert _status(
-        [make_constraint("CAP", "hard", "capacity")], resources
-    ) == cp_model.INFEASIBLE
+    # 同户籍 2 人需 2 机位,只有 1:整个单元未分配(最多分 0 个单元)。
+    assert max_assigned_units(compile_model(
+        [make_constraint("CAP", "hard", "capacity")], resources)) == 0
 
     zero_leg = make_leg("L1", "CA1", seats={"F": 0, "C": 0, "Y": 0})
     resources_zero = make_new_resources(
         [make_person("P1")], [zero_leg, ret], [outbound, returning], [pair]
     )
-    assert _status(
-        [make_constraint("CAP", "hard", "capacity")], resources_zero
-    ) == cp_model.INFEASIBLE
+    assert max_assigned_units(compile_model(
+        [make_constraint("CAP", "hard", "capacity")], resources_zero)) == 0
 
     unknown_leg = make_leg("L1", "CA1", seats={"F": 0, "C": 0, "Y": None})
     resources_unknown = make_new_resources(
@@ -302,8 +306,9 @@ def test_t6_pool_quota_dedupes_shared_leg_but_counts_leg_occupancy():
     pool = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 0}
     )
-    # 口径修订(2026-12-28)后回程也进池:配额=3+2=5,used=4+2=6。
-    assert _status([pool], resources) == cp_model.INFEASIBLE
+    # 口径修订(2026-12-28)后回程也进池:配额=3+2=5,2 人 used=4+2=6 超配额,
+    # 尽量分配口径下最多分 1 个单元(1 人 used=2+1=3 恰好可行)。
+    assert max_assigned_units(compile_model([pool], resources)) == 1
     tolerant = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 1}
     )
@@ -332,9 +337,9 @@ def test_t6_cross_port_shared_leg_quota_not_duplicated_per_pool():
     pool = make_constraint(
         "POOL", "hard", "pool_capacity_with_tolerance", params={"tolerance": 0}
     )
-    # 口径修订(2026-12-28)后回程也进池:北京/上海池配额各 1+1=2,used 各 2+2=4 超配额;
-    # 共享 Leg 配额在每池只计一次、不重复加倍。
-    assert _status([pool], resources) == cp_model.INFEASIBLE
+    # 口径修订(2026-12-28)后回程也进池:北京/上海池配额各 1+1=2,2 人 used 各 2+2=4 超配额;
+    # 共享 Leg 配额在每池只计一次、不重复加倍;尽量分配口径下最多分 1 个单元。
+    assert max_assigned_units(compile_model([pool], resources)) == 1
 
 
 # ── T7: AF1025 两种确认 ─────────────────────────────────────────────────────
@@ -381,9 +386,9 @@ def test_t7_af1025_default_separate_and_confirmed_merged():
     af_physical = [p for p in merged.physical_legs if p.source_leg_ids == ["L-AF-2F", "L-AF-T6"]]
     assert len(af_physical) == 1
     assert len(af_physical[0].sources) == 2
-    assert _status(
-        [make_constraint("CAP", "hard", "capacity")], resources, config
-    ) == cp_model.INFEASIBLE
+    # 归并后共享机位 min(1,1)=1,2 个单人单元最多分 1 个(尽量分配口径)。
+    assert max_assigned_units(compile_model(
+        [make_constraint("CAP", "hard", "capacity")], resources, config)) == 1
 
 
 # ── T8: 完整行程成本,共享 Leg 容量去重但成本逐旅客计 ───────────────────────
@@ -714,6 +719,8 @@ def test_t15_legacy_csv_contract_unchanged(tmp_path):
             "去程抵达", "回程航班", "回程航司", "回程起飞", "回程抵达",
             "去程票价", "去程税费", "回程票价", "回程税费", "总费用",
             "规则来源", "对应规则依据", "规则校验未通过", "未自动判定规则",
+            # 尽量分配口径(2026-12-30):列尾追加未分配标记,既有列序不变。
+            "求解状态", "未分配原因",
         ]
     with open(stats_path, newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
