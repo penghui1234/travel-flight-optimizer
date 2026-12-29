@@ -28,6 +28,12 @@ tbody tr:hover { background: #f8fafc; }
 .pager a.pager-btn:hover { border-color: #2563eb; }
 .pager a.pager-btn.disabled { color: #cbd5e1; border-color: #f1f5f9;
          pointer-events: none; background: #f8fafc; }
+.pager .pager-size { white-space: nowrap; }
+.pager a.size-btn { display: inline-block; padding: 2px 8px; margin: 0 1px;
+         border-radius: 6px; border: 1px solid #e2e8f0; background: #fff;
+         color: #2563eb; font-size: 0.78rem; text-decoration: none; }
+.pager a.size-btn:hover { border-color: #2563eb; }
+.pager a.size-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
 {% endblock %}
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
@@ -105,11 +111,18 @@ tbody tr:hover { background: #f8fafc; }
       </tbody>
     </table>
   </div>
-  {% if total_pages and total_pages > 1 %}
+  {% if total_persons %}
   <div class="pager">
-    <span class="pager-info">共 {{ total_persons }} 条 · 第 {{ page }} / {{ total_pages }} 页 · 每页 {{ page_size }} 条</span>
-    <a class="pager-btn{% if page <= 1 %} disabled{% endif %}" href="?page={{ page - 1 }}">上一页</a>
-    <a class="pager-btn{% if page >= total_pages %} disabled{% endif %}" href="?page={{ page + 1 }}">下一页</a>
+    <span class="pager-info">共 {{ total_persons }} 条 · 第 {{ page }} / {{ total_pages }} 页</span>
+    <span class="pager-size">每页
+      {% for s in size_options %}
+      <a class="size-btn{% if s == size %} active{% endif %}" href="?page=1&size={{ s }}&upage={{ upage }}&usize={{ usize }}">{{ s }}</a>
+      {% endfor %}
+      条</span>
+    {% if total_pages > 1 %}
+    <a class="pager-btn{% if page <= 1 %} disabled{% endif %}" href="?page={{ page - 1 }}&size={{ size }}&upage={{ upage }}&usize={{ usize }}">上一页</a>
+    <a class="pager-btn{% if page >= total_pages %} disabled{% endif %}" href="?page={{ page + 1 }}&size={{ size }}&upage={{ upage }}&usize={{ usize }}">下一页</a>
+    {% endif %}
   </div>
   {% endif %}
   {% endif %}
@@ -132,7 +145,7 @@ tbody tr:hover { background: #f8fafc; }
         <tr><th>人员ID</th><th>属地城市</th><th>户籍号</th><th>未分配原因</th></tr>
       </thead>
       <tbody>
-        {% for u in unassigned_rows %}
+        {% for u in unassigned_page_rows %}
         <tr>
           <td><code style="font-size:0.76rem">{{ u.person_id }}</code></td>
           <td>{{ u.city }}</td>
@@ -143,6 +156,20 @@ tbody tr:hover { background: #f8fafc; }
       </tbody>
     </table>
   </div>
+  {% if unassigned_total %}
+  <div class="pager">
+    <span class="pager-info">共 {{ unassigned_total }} 人 · 第 {{ upage }} / {{ unassigned_total_pages }} 页</span>
+    <span class="pager-size">每页
+      {% for s in size_options %}
+      <a class="size-btn{% if s == usize %} active{% endif %}" href="?page={{ page }}&size={{ size }}&upage=1&usize={{ s }}">{{ s }}</a>
+      {% endfor %}
+      人</span>
+    {% if unassigned_total_pages > 1 %}
+    <a class="pager-btn{% if upage <= 1 %} disabled{% endif %}" href="?page={{ page }}&size={{ size }}&upage={{ upage - 1 }}&usize={{ usize }}">上一页</a>
+    <a class="pager-btn{% if upage >= unassigned_total_pages %} disabled{% endif %}" href="?page={{ page }}&size={{ size }}&upage={{ upage + 1 }}&usize={{ usize }}">下一页</a>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 {% endif %}
 {% endif %}
