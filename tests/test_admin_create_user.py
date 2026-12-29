@@ -109,7 +109,8 @@ def test_create_user_success(client, monkeypatch):
     assert {a["Name"]: a["Value"] for a in call["UserAttributes"]} == {
         "email": "new@example.com", "email_verified": "true",
     }
-    assert call["DesiredDeliveryMediums"] == ["email"]
+    # AWS 枚举要求大写 EMAIL;小写会被服务端校验拒绝(线上实测报错)
+    assert call["DesiredDeliveryMediums"] == ["EMAIL"]
 
     item = table.items[0]
     assert item["sub"] == "sub-new-001"
@@ -187,6 +188,55 @@ def test_create_user_pool_not_configured(client, monkeypatch):
     resp = client.post("/admin/users/create", data={"email": "x@example.com"})
     assert resp.status_code == 500
     assert "未配置 Cognito 用户池" in resp.get_json()["error"]
+
+
+def test_create_user_params_validated_by_stubber(client, monkeypatch):
+    """用 botocore Stubber 拦截入参:expected_params 与实参不一致即测试失败。
+
+    背景:botocore 客户端不校验枚举取值(「email」这类小写要到 AWS 服务端才被拒),
+    普通 mock 又照单全收——线上实测 DesiredDeliveryMediums=["email"] 因此漏过。
+    Stubber 的 expected_params 逐一比对实参,任何漂移抛 StubAssertionError,
+    且响应体按 cognito-idp 服务模型输出形状校验。
+    """
+    import boto3
+    from botocore.stub import Stubber
+
+    cognito = boto3.client(
+        "cognito-idp", region_name="cn-north-1",
+        aws_access_key_id="testing", aws_secret_access_key="testing",
+    )
+    stubber = Stubber(cognito)
+    stubber.add_response(
+        "admin_create_user",
+        {"User": {
+            "Username": "stub@example.com",
+            "Attributes": [{"Name": "sub", "Value": "sub-stub-001"}],
+            "Enabled": True,
+            "UserStatus": "FORCE_CHANGE_PASSWORD",
+        }},
+        expected_params={
+            "UserPoolId": web_app.COGNITO_USER_POOL_ID,
+            "Username": "stub@example.com",
+            "UserAttributes": [
+                {"Name": "email", "Value": "stub@example.com"},
+                {"Name": "email_verified", "Value": "true"},
+            ],
+            "DesiredDeliveryMediums": ["EMAIL"],
+        },
+    )
+    stubber.activate()
+    monkeypatch.setattr(web_app, "cognito_idp", cognito)
+    table = _FakeUserTable()
+    monkeypatch.setattr(web_app, "user_table", table)
+    try:
+        # 入参若与 expected_params 不符,Stubber 在路由内抛错,TESTING 模式上抛即红
+        resp = client.post("/admin/users/create", data={"email": "stub@example.com"})
+    finally:
+        stubber.deactivate()
+    assert resp.status_code == 200
+    assert resp.get_json()["sub"] == "sub-stub-001"
+    assert table.items[0]["sub"] == "sub-stub-001"
+    stubber.assert_no_pending_responses()
 
 
 # ─── 模板测试:按钮、模态结构、文案 ───────────────────────────────────────────

@@ -1674,7 +1674,8 @@ def admin_create_user():
                 {"Name": "email", "Value": email},
                 {"Name": "email_verified", "Value": "true"},
             ],
-            DesiredDeliveryMediums=["email"],
+            # AWS 枚举要求大写 EMAIL;小写会被服务端校验拒绝(用户未创建)
+            DesiredDeliveryMediums=["EMAIL"],
         )
     except ClientError as exc:
         error = exc.response.get("Error", {})
