@@ -188,6 +188,7 @@ class Pair:
     batch: int | None = None
     # 备注「剩余 N 个公务舱」的结构化值;备注为跨段合并单元格,
     # 同一值作用于该方案全部物理航段的公务舱,且优先于一切公式。
+    # 2026-12-30 拍板:「已没有公务舱」等无数字售罄表述结构化取 0。
     remark_business_remaining: int | None = None
 
     def to_resource(self) -> dict[str, Any]:
@@ -577,19 +578,28 @@ def _split_airlines(value: Any) -> tuple[str, ...]:
 
 # 备注「剩余 N 个公务舱」:客户确认的可用机位优先口径(2026-12-29)。
 _REMARK_BUSINESS_REMAINING_RE = re.compile(r"剩余\s*(\d+)\s*个\s*公务舱")
+# 备注「已没有公务舱」及同义写法(2026-12-30 客户拍板):公务舱可用数 0,
+# 与「剩余 N」同属备注优先口径;备注全文含数字时不按本规则匹配。
+_REMARK_BUSINESS_SOLD_OUT_RE = re.compile(r"(?:已(?:经)?)?(?:没有|无)\s*公务舱")
 
 
 def _remark_business_remaining(remark: Any) -> int | None:
-    """从备注文本提取「剩余 N 个公务舱」的 N;无该表述返回 None。
+    """从备注文本提取公务舱可用数;无相关表述返回 None。
 
-    只识别明确的数量表述;「已没有公务舱」等无数字表述不猜测取值。
+    - 「剩余 N 个公务舱」→ N;
+    - 「已没有公务舱」「已无公务舱」「没有公务舱」→ 0(2026-12-30 客户拍板),
+      仅当备注全文不含数字时生效,不与数量表述抢匹配;
+    - 其他无数字表述不猜测取值。
     """
     if remark is None:
         return None
-    match = _REMARK_BUSINESS_REMAINING_RE.search(str(remark))
-    if not match:
-        return None
-    return int(match.group(1))
+    text = str(remark)
+    match = _REMARK_BUSINESS_REMAINING_RE.search(text)
+    if match:
+        return int(match.group(1))
+    if _REMARK_BUSINESS_SOLD_OUT_RE.search(text) and not re.search(r"\d", text):
+        return 0
+    return None
 
 
 def _candidate_prefixes(airline_names: Iterable[str]) -> set[str]:

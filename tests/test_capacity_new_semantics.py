@@ -129,11 +129,62 @@ def test_fixture_parses_remark_into_structured_value():
     assert by_id["PAIR-北京-2"].remark_business_remaining == 3
     assert by_id["PAIR-上海-3"].remark_business_remaining == 2
     assert by_id["PAIR-香港-2"].remark_business_remaining == 3
-    # 「已没有公务舱」无数字,不猜测取值。
-    assert by_id["PAIR-上海-2"].remark_business_remaining is None
-    assert by_id["PAIR-香港-1"].remark_business_remaining is None
+    # 「已没有公务舱」无数字,2026-12-30 拍板结构化取 0。
+    assert by_id["PAIR-上海-2"].remark_business_remaining == 0
+    assert by_id["PAIR-香港-1"].remark_business_remaining == 0
     resource = by_id["PAIR-北京-2"].to_resource()
     assert resource["attrs"]["备注剩余公务舱"] == 3
+    assert by_id["PAIR-上海-2"].to_resource()["attrs"]["备注剩余公务舱"] == 0
+
+
+def test_sold_out_remark_zeroes_business_capacity_on_all_pair_legs():
+    """备注「已没有公务舱」:4 段公务舱可用 0,备注优先于公式;经济舱不受影响。"""
+    legs = [
+        _leg("L-O1", "AF201", shared="PLEG-AF201", seats={"F": 0, "C": 15, "Y": 289}, row=8),
+        _leg("L-O2", "AF1024", shared="PLEG-AF1024", seats={"F": 0, "C": 0, "Y": 170}, row=9),
+        _leg("L-R1", "AF1625", shared="PLEG-AF1625", seats={"F": 0, "C": 0, "Y": 170}, row=10, direction="回程"),
+        _leg("L-R2", "AF202", shared="PLEG-AF202", seats={"F": 0, "C": 15, "Y": 289}, row=11, direction="回程"),
+    ]
+    flights = [
+        _itinerary("IT-O", "去程", ["L-O1", "L-O2"]),
+        _itinerary("IT-R", "回程", ["L-R1", "L-R2"]),
+    ]
+    pair = _pair(
+        "PAIR-AF", "IT-O", "IT-R",
+        reserved={"F": None, "C": 15, "Y": None},
+        extra={"F": None, "C": None, "Y": 40},
+        remark="该航班已没有公务舱",
+    )
+    resources = _resources([], legs, flights, [pair])
+    view = build_effective_leg_view(
+        resources, EffectiveConfig(capacity_basis=CAPACITY_RESERVED_PLUS_EXTRA)
+    )
+    by_no = {p.attrs.get("航班号"): p for p in view.physical_legs}
+    # 公务舱:备注「已没有公务舱」= 0,优先于 已预订15+追加0,4 段全部 = 0。
+    for flight_no in ("AF201", "AF1024", "AF1625", "AF202"):
+        physical = by_no[flight_no]
+        assert physical.capacities["C"] == 0, flight_no
+        entry = physical.capacity_evidence["C"]["pairs"][0]
+        assert entry["source"] == "remark_remaining"
+        assert entry["remark_remaining"] == 0
+    # 经济舱无备注:已预订空0 + 追加40 = 40。
+    assert by_no["AF201"].capacities["Y"] == 40
+    assert by_no["AF1024"].capacities["Y"] == 40
+
+
+def test_sold_out_remark_wording_variants_and_digit_guard():
+    """「已没有公务舱」同义写法识别;含数字句子不按售罄匹配。"""
+    from pipeline.itinerary import _remark_business_remaining
+
+    assert _remark_business_remaining("该航班已没有公务舱") == 0
+    assert _remark_business_remaining("已无公务舱") == 0
+    assert _remark_business_remaining("没有公务舱") == 0
+    assert _remark_business_remaining("该航班剩余3个公务舱") == 3
+    # 含数字的句子不按售罄匹配,也不猜测取值。
+    assert _remark_business_remaining("公务舱已没有,可争取3个") is None
+    # 其他无数字表述不猜测取值。
+    assert _remark_business_remaining("公务舱紧张") is None
+    assert _remark_business_remaining(None) is None
 
 
 # ── 规则 2:已预订 + 计划追加求和 ────────────────────────────────────────────
