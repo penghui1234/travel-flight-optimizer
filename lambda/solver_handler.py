@@ -78,10 +78,12 @@ def _assert_preflight_allows_solve(session_id, tmpdir):
         )
 
     config = derive_effective_config(report, store)
-    if config.capacity_basis not in {"total_only", "total_minus_reserved_plus_extra"}:
+    if config.capacity_basis not in {"total_only", "reserved_plus_extra_remark_priority"}:
         raise ValueError(
             f"容量公式未启用或未确认:{config.capacity_basis};"
-            "只支持 total_only 或客户确认的 total_minus_reserved_plus_extra"
+            "只支持 total_only 或客户确认的 reserved_plus_extra_remark_priority"
+            "(2026-12-29 新口径:可用机位=已预订+计划追加,备注优先,空舱位排除;"
+            "旧口径 total_minus_reserved_plus_extra 已停用,请重新确认)"
         )
     if config.cost_mode == COST_UNRESOLVED:
         raise ValueError(config.cost_reason or "缺价模式未确认,禁止求解")

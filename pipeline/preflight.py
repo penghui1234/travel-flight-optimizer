@@ -20,7 +20,7 @@ from typing import Any, Mapping
 from .itinerary import ItineraryParseResult
 from .person_semantics import allowed_cabin_set
 from .execution import (
-    CAPACITY_AVAILABLE,
+    CAPACITY_RESERVED_PLUS_EXTRA,
     ExecutionConfig,
 )
 
@@ -61,25 +61,31 @@ SAFE_GATE_OPTION_ORDER = {
 # 弹窗下方列表显示“代码:含义 -- 执行后果”。未定义的选项值回退显示代码本身。
 GATE_OPTION_MEANINGS: dict[str, dict[str, dict[str, str]]] = {
     "capacity_basis_unconfirmed": {
+        "reserved_plus_extra_remark_priority": {
+            "label": "已预订+计划追加，备注优先（当前客户确认口径）",
+            "meaning": "可用机位=已预订团位+计划追加机位;备注「剩余N个公务舱」的舱位可用数=N;"
+            "已预订与追加均空的舱位不可用并从候选排除;总承运人数不参与计算",
+            "consequence": "按客户 2026-12-29 确认口径执行;无预订/追加数据的舱位不可分配",
+        },
         "total_only": {
             "label": "仅按总承运人数",
             "meaning": "可用机位=总承运人数;忽略已预订团位和计划追加机位",
             "consequence": "可能高估运力,实际剩余机位不足时会出现超分",
         },
         "total_minus_reserved": {
-            "label": "总承运减去已预订",
-            "meaning": "可用机位=总承运人数−已预订团位;不计计划追加机位",
-            "consequence": "可能低估运力,部分人员无法分配到更优方案",
+            "label": "总承运减去已预订（2026-12-29 起不再适用）",
+            "meaning": "旧口径:可用机位=总承运人数−已预订团位;不计计划追加机位",
+            "consequence": "该口径已停用且未实现,确认后求解会被拒绝;请改用新口径",
         },
         "total_minus_reserved_plus_extra": {
-            "label": "总承运−已预订+计划追加（当前客户确认口径）",
-            "meaning": "可用机位=总承运人数−已预订团位+计划追加机位",
-            "consequence": "按客户已确认口径执行,运力估计居中",
+            "label": "总承运−已预订+计划追加（2026-12-29 起不再适用）",
+            "meaning": "旧口径:可用机位=总承运人数−已预订团位+计划追加机位",
+            "consequence": "该口径已停用且未实现,确认后求解会被拒绝;请改用新口径",
         },
         "total_plus_extra": {
-            "label": "总承运加计划追加",
-            "meaning": "可用机位=总承运人数+计划追加机位;不扣已预订团位",
-            "consequence": "已预订团位被重复计入可用运力,高估风险最大",
+            "label": "总承运加计划追加（2026-12-29 起不再适用）",
+            "meaning": "旧口径:可用机位=总承运人数+计划追加机位;不扣已预订团位",
+            "consequence": "该口径已停用且未实现,确认后求解会被拒绝;请改用新口径",
         },
         "other": {
             "label": "其他口径",
@@ -880,19 +886,23 @@ def build_preflight_report(
             ))
     if not context.capacity_basis:
         capacity_formula = (
-            config.capacity_formula if config is not None else CAPACITY_AVAILABLE
+            config.capacity_formula
+            if config is not None
+            else CAPACITY_RESERVED_PLUS_EXTRA
         )
         options = [capacity_formula]
-        for value in ("total_only", "total_minus_reserved", "total_plus_extra", "other"):
+        # 旧口径(总承运系列)2026-12-29 起不再适用且未实现,不下发为可执行选项。
+        for value in ("total_only", "other"):
             if value not in options:
                 options.append(value)
         issues.append(_issue(
             SEVERITY_BLOCKING,
             "capacity_basis_unconfirmed",
-            [{"sheet": parse_result.sheet_name, "field": "总承运人数/已预订/计划追加"}],
+            [{"sheet": parse_result.sheet_name, "field": "已预订/计划追加/备注"}],
             len(parse_result.pairs),
-            "可用运力口径未确认:总承运人数、已预订、追加机位及共享航段归并方式会影响求解",
-            "确认可用运力公式并版本化;方案级已预订/追加机位不得逐航段重复扣减",
+            "可用运力口径未确认:已预订团位、计划追加机位、备注剩余公务舱及共享航段归并方式会影响求解",
+            "确认可用运力公式并版本化;可用机位=已预订+计划追加,备注「剩余N个公务舱」优先,"
+            "已预订与追加均空的舱位不可用;方案级已预订/追加机位不得逐航段重复扣减",
             file_version=file_version,
             confirmable=True,
             options=options,

@@ -22,7 +22,12 @@ from typing import Any, Mapping
 from .person_semantics import allowed_cabin_set
 
 CAPACITY_TOTAL_ONLY = "total_only"
+# 2026-12-29 前客户确认口径(总承运−已预订+追加),新口径上线后不再可执行;
+# 保留常量仅用于识别并拒绝旧确认,见 solver 门禁与预检选项说明。
 CAPACITY_AVAILABLE = "total_minus_reserved_plus_extra"
+# 2026-12-29 客户确认新口径:可用机位=已预订团位+计划追加机位;
+# 备注「剩余 N 个公务舱」优先于公式;已预订与追加均空的舱位不可用并排除。
+CAPACITY_RESERVED_PLUS_EXTRA = "reserved_plus_extra_remark_priority"
 CONFIG_VERSION = "1224.q1.1"
 
 _ACTIVE_FILTER = {"出席意向": "出席", "国际交通": "公司安排"}
@@ -44,7 +49,7 @@ class ExecutionConfig:
     nearest_port_skip_when_missing: bool = True
     lcc_default_when_missing: bool | None = False
     batch_default: int = 1
-    capacity_formula: str = CAPACITY_AVAILABLE
+    capacity_formula: str = CAPACITY_RESERVED_PLUS_EXTRA
     capacity_flex_scope: str = "multi_airline_only"
     time_window_basis: str = "final_destination_arrival_and_origin_departure"
     direct_only_interpretation: str = "provided_plan_only"
