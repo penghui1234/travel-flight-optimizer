@@ -1350,6 +1350,17 @@ def _load_unassigned_rows(sid):
     return rows
 
 
+# 结果页两张表的分页条数选项与默认值
+PAGE_SIZE_OPTIONS = (10, 20, 50, 100)
+PAGE_SIZE_DEFAULT = 50
+
+
+def _page_size_arg(name):
+    """解析每页条数参数,不在选项内(含非法值)回落默认 50。"""
+    size = request.args.get(name, PAGE_SIZE_DEFAULT, type=int) or PAGE_SIZE_DEFAULT
+    return size if size in PAGE_SIZE_OPTIONS else PAGE_SIZE_DEFAULT
+
+
 @app.route("/session/<sid>/result")
 def result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
@@ -1360,20 +1371,37 @@ def result(sid):
     can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
     assignments: list = []
     total_persons = 0
-    # 结果明细分页:每页 50 条,超出范围页码收敛到最后一页
+    # 结果明细分页:每页条数可选,超出范围页码收敛到最后一页
     page = max(request.args.get("page", 1, type=int) or 1, 1)
-    page_size = 50
+    size = _page_size_arg("size")
+    # 未分配名单独立分页(upage/usize),与明细 page/size 互不影响
+    upage = max(request.args.get("upage", 1, type=int) or 1, 1)
+    usize = _page_size_arg("usize")
     unassigned_rows = []
     if solve_result.get("status") != "INFEASIBLE":
         assignments, total_persons = _load_solution_rows(
-            sid, offset=(page - 1) * page_size, limit=page_size
+            sid, offset=(page - 1) * size, limit=size
         )
         unassigned_rows = _load_unassigned_rows(sid)
-    total_pages = (total_persons + page_size - 1) // page_size if total_persons else 0
-    if total_pages and page > total_pages:
-        return redirect(url_for("result", sid=sid, page=total_pages))
+    total_pages = (total_persons + size - 1) // size if total_persons else 0
+    unassigned_total = len(unassigned_rows)
+    unassigned_total_pages = (
+        (unassigned_total + usize - 1) // usize if unassigned_total else 0
+    )
+    # 页码越界按当前条数收敛到末页,并原样保留另一张表的页码与条数
+    if (total_pages and page > total_pages) or (
+        unassigned_total_pages and upage > unassigned_total_pages
+    ):
+        return redirect(url_for(
+            "result", sid=sid,
+            page=min(page, total_pages) if total_pages else page,
+            size=size,
+            upage=min(upage, unassigned_total_pages) if unassigned_total_pages else upage,
+            usize=usize,
+        ))
+    unassigned_page_rows = unassigned_rows[(upage - 1) * usize: upage * usize]
     # 应分人数 = 已分 + 未分,用于「已安排 N/M」统计卡语义(N=已分、M=应分)。
-    expected_persons = total_persons + len(unassigned_rows)
+    expected_persons = total_persons + unassigned_total
     # 数据源总人数(提取产物 people_llm.json 行数),统计卡展示用;缺失时不展示
     people_llm = _load_s3_json(f"sessions/{sid}/people_llm.json")
     total_source_persons = len(people_llm) if isinstance(people_llm, list) else 0
@@ -1387,9 +1415,14 @@ def result(sid):
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
                            unassigned_rows=unassigned_rows,
+                           unassigned_page_rows=unassigned_page_rows,
+                           unassigned_total=unassigned_total,
                            expected_persons=expected_persons,
                            total_source_persons=total_source_persons,
-                           page=page, page_size=page_size, total_pages=total_pages,
+                           page=page, size=size, total_pages=total_pages,
+                           upage=upage, usize=usize,
+                           unassigned_total_pages=unassigned_total_pages,
+                           size_options=PAGE_SIZE_OPTIONS,
                            preflight=preflight,
                            itinerary_view=itinerary_view,
                            is_new_format=bool(preflight) or itinerary_view["is_itinerary"],
