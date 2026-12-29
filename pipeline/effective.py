@@ -442,9 +442,15 @@ def _apply_available_capacity_formula(
             if valued:
                 # 共享池容量 = 各引用方案公式值(已预订+追加)的 min。
                 available = min(valued)
-            elif usage_caps:
-                # 公式值全空白时备注值兜底池容量,非共享段备注行为不变。
+            elif usage_caps and len(pair_entries) == 1:
+                # 公式值全空白时备注值兜底池容量:仅物理段被单一方案引用时
+                # 按备注 min 兜底(非共享段备注行为不变)。
                 available = min(usage_caps.values())
+            elif usage_caps:
+                # 共享段公式全空白(2026-12-30 审查应修-4):不取备注 min,
+                # 避免一方案「已没有」连坐其他方案;池容量取各方案备注帽的
+                # max,各方案仍由 usage_caps 独立约束。
+                available = max(usage_caps.values())
             elif pair_entries:
                 # 全部引用方案该舱位均空白:该舱位不可用。
                 available = None
