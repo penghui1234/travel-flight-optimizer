@@ -44,9 +44,15 @@ tbody tr:hover { background: #f8fafc; }
     </div>
     {% endif %}
     <div class="stat good">
-      <div class="num">{{ result.num_assigned }}{% if total_persons %}/{{ total_persons }}{% endif %}</div>
-      <div class="lbl">已安排人数</div>
+      <div class="num">{{ result.num_assigned }}{% if expected_persons %}/{{ expected_persons }}{% elif total_persons %}/{{ total_persons }}{% endif %}</div>
+      <div class="lbl">已安排人数（已分/应分）</div>
     </div>
+    {% if unassigned_rows %}
+    <div class="stat" style="border-color:#fecaca">
+      <div class="num" style="color:#b91c1c">{{ unassigned_rows | length }}</div>
+      <div class="lbl">未安排人数</div>
+    </div>
+    {% endif %}
     <div class="stat">
       <div class="num">{{ result.convenience_score }}</div>
       <div class="lbl">出行便利度（越低越好）</div>
@@ -113,6 +119,32 @@ tbody tr:hover { background: #f8fafc; }
     <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">下载座位统计（CSV）</a>
   </div>
 </div>
+
+{% if unassigned_rows %}
+<div class="card" style="border-left:4px solid #dc2626">
+  <h3 style="font-size:0.95rem;margin-bottom:6px">未分配名单（{{ unassigned_rows | length }} 人）</h3>
+  <p style="font-size:0.82rem;color:#64748b;margin-bottom:10px">
+    以下人员在当前规则与机位下未能分配到航班，请人工跟进安排；明细同步写入 solution.csv（求解状态=未分配）。
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>人员ID</th><th>属地城市</th><th>户籍号</th><th>未分配原因</th></tr>
+      </thead>
+      <tbody>
+        {% for u in unassigned_rows %}
+        <tr>
+          <td><code style="font-size:0.76rem">{{ u.person_id }}</code></td>
+          <td>{{ u.city }}</td>
+          <td>{{ u.household }}</td>
+          <td style="font-size:0.78rem">{{ u.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
 {% endif %}
 
 {% if infeasible %}

@@ -52,6 +52,11 @@ class CompilerContext:
     # x[unit_idx][pair_idx] = BoolVar: unit assigned to flight pair
     x: list[list[Any]] = field(default_factory=list)
 
+    # unassigned[unit_idx] = BoolVar: 1 = 该人员组无机位/无候选,进入未分配名单。
+    # 每个 unit 至多一个航班对:sum(x[ui]) + unassigned[ui] == 1。
+    # 未分配人数由求解器按 unit 人数计入目标(尽量分配优先于一切便利度)。
+    unassigned: list[Any] = field(default_factory=list)
+
     # cabin_x[(person_id, pair_idx, cabin)] = BoolVar: actual cabin assignment
     cabin_x: dict[tuple[str, int, str], Any] = field(default_factory=dict)
     disabled_cabins: set[tuple[str, int, str]] = field(default_factory=set)
@@ -287,14 +292,18 @@ def compile_model(
                 port = port.split("(")[0]
             ctx.pair_port[i] = port
 
-    # Create decision variables: x[u][p]
+    # Create decision variables: x[u][p] + 未分配指示变量。
+    # 尽量分配口径(2026-12-30 客户确认):每个 unit 至多分配一个航班对,
+    # 分不出的人进入未分配名单,不再因容量差 1 人使全模型不可行。
     for ui, u in enumerate(units):
         row = []
         for pi, p in enumerate(pairs):
             row.append(model.new_bool_var(f"x_{u.id}_{p.id}"))
         ctx.x.append(row)
-        # Exactly-one assignment per unit
-        model.add_exactly_one(row)
+        unassigned_var = model.new_bool_var(f"unassigned_{u.id}")
+        ctx.unassigned.append(unassigned_var)
+        # At-most-one assignment per unit; unassigned indicator takes the slack.
+        model.add(sum(row) + unassigned_var == 1)
 
     # Create actual cabin assignment variables (supports downgrade but not upgrade).
     _build_cabin_assignment_vars(ctx, applicable)

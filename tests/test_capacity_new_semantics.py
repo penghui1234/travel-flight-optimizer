@@ -23,6 +23,8 @@ from pipeline.effective import (
 from pipeline.itinerary import parse_itinerary_workbook
 from pipeline.resources import Resource, ResourceSet
 
+from factories import solve_max_assigned
+
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "itinerary-plan-1224.xlsx"
 
 
@@ -184,9 +186,9 @@ def test_blank_cabin_unavailable_only_excludes_that_cabin():
     ctx = compile_model([eligibility], resources, config)
     assert ("P1", 0, "Y") in ctx.disabled_cabins
     assert ("P1", 0, "C") not in ctx.disabled_cabins
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    assert solver.solve(ctx.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    # 尽量分配口径下模型恒可行,须 maximize 已分配后再读舱位变量。
+    solver, status = solve_max_assigned(ctx, sec=5)
+    assert status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     assert solver.value(ctx.cabin_x[("P1", 0, "C")]) == 1
 
 
@@ -220,7 +222,7 @@ def test_legacy_format_keeps_total_based_semantics():
         assert physical.capacities["C"] == 10
         assert physical.capacities["F"] == 0
     ctx = compile_model([], resources, config)
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    assert solver.solve(ctx.model) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    # 尽量分配口径下模型恒可行,须 maximize 已分配后再读舱位变量。
+    solver, status = solve_max_assigned(ctx, sec=5)
+    assert status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     assert solver.value(ctx.cabin_x[("P1", 0, "Y")]) == 1

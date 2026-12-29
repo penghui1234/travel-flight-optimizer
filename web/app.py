@@ -1275,6 +1275,9 @@ def _load_solution_rows(sid, offset=0, limit=50):
     rows = []
     total = 0
     for rec in csv.DictReader(io.StringIO(text)):
+        if _row_is_unassigned(rec):
+            # 未分配名单走独立区块,不进已安排明细分页。
+            continue
         total += 1
         if total <= offset or len(rows) >= limit:
             continue
@@ -1316,6 +1319,36 @@ def _load_solution_rows(sid, offset=0, limit=50):
     return rows, total
 
 
+def _row_is_unassigned(rec):
+    """solution.csv 行是否未分配:求解状态列优先,兼容旧结果(航班/口岸留空)。"""
+    status = (rec.get("求解状态") or "").strip()
+    if status:
+        return status == "未分配"
+    return not (rec.get("去程航班") or "").strip() and not (
+        rec.get("口岸") or ""
+    ).strip()
+
+
+def _load_unassigned_rows(sid):
+    """解析 solution.csv 中的未分配名单(求解状态=未分配的行)。"""
+    try:
+        obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/solution.csv")
+        text = obj["Body"].read().decode("utf-8-sig")
+    except Exception:
+        return []
+    rows = []
+    for rec in csv.DictReader(io.StringIO(text)):
+        if not _row_is_unassigned(rec):
+            continue
+        rows.append({
+            "person_id": rec.get("人员ID", ""),
+            "city": rec.get("属地城市", ""),
+            "household": rec.get("户籍号", ""),
+            "reason": rec.get("未分配原因", ""),
+        })
+    return rows
+
+
 @app.route("/session/<sid>/result")
 def result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
@@ -1329,13 +1362,17 @@ def result(sid):
     # 结果明细分页:每页 50 条,超出范围页码收敛到最后一页
     page = max(request.args.get("page", 1, type=int) or 1, 1)
     page_size = 50
+    unassigned_rows = []
     if solve_result.get("status") != "INFEASIBLE":
         assignments, total_persons = _load_solution_rows(
             sid, offset=(page - 1) * page_size, limit=page_size
         )
+        unassigned_rows = _load_unassigned_rows(sid)
     total_pages = (total_persons + page_size - 1) // page_size if total_persons else 0
     if total_pages and page > total_pages:
         return redirect(url_for("result", sid=sid, page=total_pages))
+    # 应分人数 = 已分 + 未分,用于「已安排 N/M」统计卡语义(N=已分、M=应分)。
+    expected_persons = total_persons + len(unassigned_rows)
     # 数据源总人数(提取产物 people_llm.json 行数),统计卡展示用;缺失时不展示
     people_llm = _load_s3_json(f"sessions/{sid}/people_llm.json")
     total_source_persons = len(people_llm) if isinstance(people_llm, list) else 0
@@ -1348,6 +1385,8 @@ def result(sid):
     return render_template("result.html", sid=sid, result=solve_result,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
+                           unassigned_rows=unassigned_rows,
+                           expected_persons=expected_persons,
                            total_source_persons=total_source_persons,
                            page=page, page_size=page_size, total_pages=total_pages,
                            preflight=preflight,

@@ -161,3 +161,25 @@ def direct_solve(constraints, resources, sec=10):
     solver.parameters.max_time_in_seconds = sec
     status = solver.solve(ctx.model)
     return ctx, solver, status
+
+
+def solve_max_assigned(ctx, sec=10):
+    """尽量分配口径下的编译层探针:maximize 已分配 unit 数后求解。
+
+    每个 unit 至多一个航班对、分不出可进入未分配名单后,模型恒可行;
+    「候选被阻断/容量不足」的编译层断言应改成断言最多可分配 unit 数,
+    而不是旧的整模型 INFEASIBLE。返回 (solver, status)。
+    """
+    ctx.model.maximize(sum(sum(row) for row in ctx.x))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = sec
+    status = solver.solve(ctx.model)
+    return solver, status
+
+
+def max_assigned_units(ctx, sec=10):
+    """最多可分配的 unit 数;模型不可行(理论上不再出现)返回 None。"""
+    solver, status = solve_max_assigned(ctx, sec)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+    return round(solver.objective_value)
