@@ -1899,9 +1899,26 @@ def _build_web_zip(zip_path: Path) -> None:
                     zf.write(file_path, file_path.relative_to(tmp))
 
 
+def _resolve_web_solver_layer() -> str:
+    """web what-if 试算在函数内现场跑求解器，必须挂求解依赖层。
+
+    主流程 ensure_solver_layer() 已先行解析；单独部署 web 时回退到
+    config.json 记录或已发布的兼容层。
+    """
+    layer_arn = SOLVER_LAYER_ARN or _load_saved_solver_layer() or _find_compatible_solver_layer()
+    if not layer_arn:
+        raise RuntimeError(
+            "缺少求解器依赖层：cyts-web 的 what-if 试算需要该层提供 ortools，"
+            "请先执行 ensure_solver_layer 或设置 CYTS_SOLVER_LAYER_ARN。"
+        )
+    _validate_layer_region(layer_arn, "cyts-web solver layer")
+    return layer_arn
+
+
 def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
     cognito_info = cognito_info or {}
     role_arn = _setup_web_role(sm_arn)
+    web_solver_layer = _resolve_web_solver_layer()
     web_dir = ROOT / "web"
     web_files_hash = _files_fingerprint([
         web_dir / "run.sh",
@@ -1930,6 +1947,7 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
         "env": env,
         "role_arn": role_arn,
         "adapter_layer": WEB_ADAPTER_LAYER,
+        "solver_layer": web_solver_layer,
         "auth": WEB_URL_AUTH,
     }
     web_changed, web_hash = _fingerprint_changed(
@@ -1954,7 +1972,9 @@ def setup_web(sm_arn: str, cognito_info: dict[str, str] | None = None) -> str:
             # 1024MB:vCPU 翻倍,冷启动约减半(实测 512MB 冷启动 ~1.5s)
             "MemorySize": 1024,
             "Architectures": [LAMBDA_ARCHITECTURE],
-            "Layers": [WEB_ADAPTER_LAYER],
+            # what-if 试算在 web 函数内现场跑求解器：除 Web Adapter 层外
+            # 必须同时挂求解依赖层（ortools/numpy/pandas）。
+            "Layers": [WEB_ADAPTER_LAYER, web_solver_layer],
             "Environment": {"Variables": env},
         }
         try:
