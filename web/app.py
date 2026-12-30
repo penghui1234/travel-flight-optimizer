@@ -1606,6 +1606,24 @@ def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used,
     return {"status": "alive", "text": f"剩 {remaining}", "shared": None}
 
 
+def _matrix_suggest_reserved(pair, leg_view):
+    """建议补录量(死格预填与一键修复同一口径,拍板 2026-12-31):
+    该方案各航段该舱位总承运人数最小值 x25% 向下取整;只是起点,
+    用户可改;总承运缺失的舱位不给建议。"""
+    suggest = {}
+    for cabin in _MATRIX_CABINS:
+        totals = [
+            leg_view.by_id[leg_id].total_capacities.get(cabin)
+            for leg_id in leg_view.pair_legs.get(pair.id, [])
+        ]
+        totals = [t for t in totals
+                  if isinstance(t, (int, float))
+                  and not isinstance(t, bool) and t > 0]
+        if totals:
+            suggest[cabin] = int(min(totals) * 0.25)
+    return suggest
+
+
 def _result_matrix(sid):
     """结果页候选生死矩阵;任务未求解/产物缺失/旧格式/异常时返回 None(占位)。
 
@@ -1681,12 +1699,15 @@ def _result_matrix(sid):
     shared_legs = {lid: pids for lid, pids in ref_pairs.items() if len(pids) > 1}
     rows = []
     shared_marks: dict = {}
+    # 一键修复勾选预填(拍板 2026-12-31):全部方案的建议补录量,与死格预填同一口径
+    suggest_all: dict = {}
     for pair in resources.flight_pairs:
         attrs = pair.attrs if hasattr(pair, "attrs") else {}
         airlines = attrs.get("航空公司") or ""
         port = attrs.get("口岸") or ""
         plan_index = attrs.get("方案序号", "")
         name = f"{port}-{plan_index}" if port else pair.id
+        suggest_all[pair.id] = _matrix_suggest_reserved(pair, leg_view)
         if _matrix_pair_all_blank(pair, leg_view):
             label = "已预订+追加全空白 -> 整案不可用"
             if "阿联酋" in airlines:
@@ -1694,17 +1715,7 @@ def _result_matrix(sid):
             # 死格预填(整案不可用行,拍板 2026-12-31 缺口-2):建议补录量
             # = 该方案各航段该舱位总承运人数最小值 x 25% 取整;只是起点,
             # 用户可改;总承运缺失的舱位不给建议。
-            suggest_reserved = {}
-            for cabin in _MATRIX_CABINS:
-                totals = [
-                    leg_view.by_id[leg_id].total_capacities.get(cabin)
-                    for leg_id in leg_view.pair_legs.get(pair.id, [])
-                ]
-                totals = [t for t in totals
-                          if isinstance(t, (int, float))
-                          and not isinstance(t, bool) and t > 0]
-                if totals:
-                    suggest_reserved[cabin] = int(min(totals) * 0.25)
+            suggest_reserved = suggest_all[pair.id]
             rows.append({"pair_id": pair.id, "name": name, "airlines": airlines,
                          "all_blank": True, "blank_label": label, "cells": None,
                          "suggest_reserved": suggest_reserved})
@@ -1747,7 +1758,7 @@ def _result_matrix(sid):
                      "横向相加人数时须去重。"),
         })
     return {"rows": rows, "ratio_pct": round(max_ratio * 100),
-            "shared_notes": shared_notes}
+            "shared_notes": shared_notes, "suggest": suggest_all}
 
 
 @app.route("/session/<sid>/result")
