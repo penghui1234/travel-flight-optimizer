@@ -1751,8 +1751,9 @@ def matrix_board(sid):
 
     准入:新格式任务且已求解(与是否有未分配人员无关);旧格式/未求解
     闪回任务页。数据实时读任务最新 resources/result,重跑后图自动更新。
-    「调整机位」直达资源确认页(该页在决策等待下借用 decision token
-    进入重跑回路):改机位数字->确认->核对规则->新一轮求解,顺序与首轮一致。
+    「调整机位」在看板页就地弹窗(规则客座率+全部方案机位数字,与资源
+    确认页同一语义),确认后走 board_adjust 借用决策令牌直接重跑;
+    重跑期间(meta step=solving 且无决策等待)看板显示求解中并定时自刷。
     """
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
     if not solve_result:
@@ -1766,8 +1767,32 @@ def matrix_board(sid):
     if solve_result.get("status") != "INFEASIBLE":
         matrix = _result_matrix(sid)
     can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    solving = not can_decide and meta.get("step") == "solving"
+    board_failed = False
+    if solving and meta.get("execution_arn"):
+        board_failed = _get_execution_status(meta["execution_arn"]) == "FAILED"
+    # 弹窗现值(仅决策等待下加载,省读):机位数字取已确认 resources.json,
+    # 客座率取已确认 constraints.json(与规则确认页同一来源)
+    adjust_pairs = []
+    adjust_resources = None
+    current_ratio_pct = _MAX_RATIO_PCT_DEFAULT
+    if can_decide:
+        adjust_resources = _load_s3_json(f"sessions/{sid}/resources.json") or {}
+        adjust_pairs = (adjust_resources.get("resources") or {}).get(
+            "flight_pair", []
+        )
+        constraints_doc = _load_s3_json(f"sessions/{sid}/constraints.json") or {}
+        current_ratio_pct = (
+            _current_capacity_ratio_pct(constraints_doc.get("constraints") or [])
+            or _MAX_RATIO_PCT_DEFAULT
+        )
     return render_template("matrix.html", sid=sid, result=solve_result,
                            matrix=matrix, can_decide=can_decide,
+                           solving=solving, board_failed=board_failed,
+                           adjust_pairs=adjust_pairs,
+                           adjust_resources=adjust_resources,
+                           current_ratio_pct=current_ratio_pct,
                            active_page="task")
 
 
@@ -1814,6 +1839,149 @@ def decide(sid):
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
     return redirect(url_for("session_status", sid=sid))
+
+
+# ── 看板页就地调整(弹窗「确认并重跑」,拍板 2026-12-31) ─────────────────────
+# 弹窗一次提交规则参数(客座率上限)与机位数字;服务端先校验后落盘,再借用
+# 决策令牌回传 {"action": "loop"}(与结果页「重新调整」完全同一输出),状态机
+# 一行不动。规则等待重挂(WaitForConstraintReview)后由服务端轮询新 token
+# 随即代确认规则,用户无需再进规则确认页;代确认超时/失败降级为 PR #64 的
+# 手动路径(数据已写回不丢,到规则确认页点确认即自动重跑)。
+# 严格边界:无试算/预计数/快照,不做备注帽开关与预设补录;入口只在决策等待
+# 下出现(与看板按钮显示条件一致)。
+_BOARD_ADJUST_WAIT_SECONDS = 8
+
+
+@app.route("/session/<sid>/board/adjust", methods=["POST"])
+def board_adjust(sid):
+    """看板弹窗「确认并重跑」:写回规则参数与机位数据后直接触发重跑。"""
+    decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
+    if not decision:
+        flash("当前任务不在可调整状态(无决策等待),请刷新看板", "error")
+        return redirect(url_for("matrix_board", sid=sid))
+
+    # 1) 机位数据:与资源确认页确认完全同一解析/校验/门禁(先校验,不落盘)
+    resources_json = request.form.get("resources_json", "")
+    try:
+        parsed = json.loads(resources_json)
+    except json.JSONDecodeError as e:
+        flash(f"数据格式有误：{e}", "error")
+        return redirect(url_for("matrix_board", sid=sid))
+
+    seat_error = _validate_pair_seat_values(parsed)
+    if seat_error:
+        flash(f"机位数据校验失败:{seat_error}", "error")
+        return redirect(url_for("matrix_board", sid=sid))
+
+    try:
+        parsed = normalize_resources_document(
+            parsed,
+            person_required_fields=_person_required_fields_for_session(sid),
+        )
+        parsed = _attach_execution_config(sid, parsed)
+    except ResourceValidationError as e:
+        flash(f"资源校验失败:{e}", "error")
+        return redirect(url_for("matrix_board", sid=sid))
+
+    gate = _preflight_gate(sid)
+    if gate:
+        flash(_preflight_gate_message(gate), "error")
+        return redirect(url_for("matrix_board", sid=sid))
+
+    # 2) 规则参数:客座率上限写回已确认 constraints(与规则确认页同一语义,
+    #    留空=不改动;任务缺该规则则注入一条硬规则)。校验全过才开始落盘。
+    constraints_doc = _load_s3_json(f"sessions/{sid}/constraints.json") or {}
+    edited_constraints = list(constraints_doc.get("constraints") or [])
+    ratio_raw = (request.form.get("max_ratio_pct") or "").strip()
+    if ratio_raw:
+        try:
+            ratio_pct = int(ratio_raw)
+        except ValueError:
+            flash("客座率上限必须是整数", "error")
+            return redirect(url_for("matrix_board", sid=sid))
+        if not (_MAX_RATIO_PCT_MIN <= ratio_pct <= _MAX_RATIO_PCT_MAX):
+            flash(
+                f"客座率上限必须是 {_MAX_RATIO_PCT_MIN}-{_MAX_RATIO_PCT_MAX} 的整数",
+                "error",
+            )
+            return redirect(url_for("matrix_board", sid=sid))
+        edited_constraints, _ = _apply_max_ratio_to_constraints(
+            edited_constraints, ratio_pct
+        )
+    parsed_constraints = {
+        "version": constraints_doc.get("version", 1),
+        "constraints": edited_constraints,
+        "validation": constraints_doc.get("validation", {}),
+    }
+
+    # 校验全部通过:机位数据落盘(与资源确认页同一键)
+    _put_s3_json(f"sessions/{sid}/resources.json", parsed)
+
+    # 3) 借用决策令牌回传 loop(与「重新调整」同一输出),token 消费一次
+    task_token = decision["task_token"]
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    if task_token.startswith("fake-"):
+        # 测试模式:无状态机,直接模拟 SaveApprovedConstraints 落盘
+        _put_s3_json(f"sessions/{sid}/constraints.json", parsed_constraints)
+        _api_delete(f"sessions/{sid}/review_decision.json")
+        meta["step"] = "solving"
+        _put_s3_json(f"sessions/{sid}/meta.json", meta)
+        flash("测试模式:规则与机位已写回,未实际运行求解器", "success")
+        return redirect(url_for("matrix_board", sid=sid))
+    try:
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"action": "loop"}, ensure_ascii=False),
+        )
+    except ClientError as exc:
+        flash(
+            "机位与规则已写回,但恢复工作流失败,请重试:"
+            f"{exc.response['Error'].get('Code', 'AWS错误')}",
+            "error",
+        )
+        return redirect(url_for("matrix_board", sid=sid))
+    _api_delete(f"sessions/{sid}/review_decision.json")
+
+    # 4) 状态机重挂规则等待后随即代确认;超时/失败降级为手动路径
+    constraint_token = None
+    deadline = time.monotonic() + _BOARD_ADJUST_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        review = _load_s3_json(f"sessions/{sid}/review_constraints.json")
+        if review and review.get("task_token"):
+            constraint_token = review["task_token"]
+            break
+        time.sleep(0.5)
+    if not constraint_token:
+        meta["step"] = "review_constraints"
+        _put_s3_json(f"sessions/{sid}/meta.json", meta)
+        flash(
+            "机位与规则已写回;状态机规则等待未就绪,"
+            "请到规则确认页点确认后自动重跑",
+            "info",
+        )
+        return redirect(url_for("review_constraints", sid=sid))
+    try:
+        sfn.send_task_success(
+            taskToken=constraint_token,
+            output=json.dumps(
+                {"constraints_json": parsed_constraints}, ensure_ascii=False
+            ),
+        )
+    except ClientError as exc:
+        meta["step"] = "review_constraints"
+        _put_s3_json(f"sessions/{sid}/meta.json", meta)
+        flash(
+            "机位与规则已写回;代确认规则失败,请到规则确认页点确认后自动重跑:"
+            f"{exc.response['Error'].get('Code', 'AWS错误')}",
+            "info",
+        )
+        return redirect(url_for("review_constraints", sid=sid))
+    _api_delete(f"sessions/{sid}/review_constraints.json")
+
+    meta["step"] = "solving"
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+    flash("已确认,正在重新求解;看板将自动刷新最新矩阵", "info")
+    return redirect(url_for("matrix_board", sid=sid))
 
 
 # 客座率上限(%)可调范围:默认 80,可填 50-100 整数(拍板-⑥)。

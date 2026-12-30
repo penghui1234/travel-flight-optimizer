@@ -139,9 +139,11 @@ def test_board_page_cells_match_matrix_data(client, monkeypatch):
             assert cell["text"] in html
             if cell["shared"]:
                 assert f"▲共享航班 {cell['shared']}" in html
-    # 「调整机位」入口:直达资源确认页(决策等待下借用 token 进入回路)
-    assert f'href="/session/{SID}/review/resources"' in html
+    # 「调整机位」入口:就地弹窗(不再跳转资源确认页;弹窗断言详见
+    # test_board_adjust_modal.py)
     assert "调整机位" in html
+    assert 'onclick="openAdjustModal()"' in html
+    assert f'href="/session/{SID}/review/resources"' not in html
 
 
 def test_board_placeholder_when_stats_missing(client, monkeypatch):
