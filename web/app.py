@@ -9,8 +9,11 @@ Step Functions 编排后端，Flask 负责：
 3. human-in-the-loop 约束/资源审核界面
 4. 查看和下载求解结果
 """
+import copy
 import csv
 import json
+import math
+import tempfile
 import uuid
 import time
 import urllib.parse
@@ -18,6 +21,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import wraps
+from pathlib import Path
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
@@ -999,6 +1003,7 @@ def review_constraints(sid):
                 preflight=gate,
                 gate_message=message,
                 itinerary_view=itinerary_view,
+                max_ratio_pct=_current_capacity_ratio_pct(merged) or _MAX_RATIO_PCT_DEFAULT,
                 active_page="task",
             )
         # 从表格提交的数据重建约束 JSON（支持删除 + 启用/禁用 + 软约束权重）
@@ -1063,6 +1068,26 @@ def review_constraints(sid):
             })
         _put_s3_json(f"sessions/{sid}/manual_followups.json", {"version": 1, "rules": manual})
 
+        # 全局参数:客座率上限(50-100 整数;留空不改动,2026-12-30 拍板)。
+        # 写入 CAPACITY_RATIO 规则 params(compiler 已读 params.max_ratio,求解器不改);
+        # 任务缺该规则则注入一条硬规则。
+        ratio_raw = (request.form.get("max_ratio_pct") or "").strip()
+        if ratio_raw:
+            try:
+                ratio_pct = int(ratio_raw)
+            except ValueError:
+                return _auth_error(
+                    "客座率上限必须是整数", 400, "invalid_max_ratio"
+                )
+            if not (_MAX_RATIO_PCT_MIN <= ratio_pct <= _MAX_RATIO_PCT_MAX):
+                return _auth_error(
+                    f"客座率上限必须是 {_MAX_RATIO_PCT_MIN}-{_MAX_RATIO_PCT_MAX} 的整数",
+                    400, "invalid_max_ratio",
+                )
+            edited_constraints, _ratio_changes = _apply_max_ratio_to_constraints(
+                edited_constraints, ratio_pct
+            )
+
         parsed = {
             "version": llm_constraints.get("version", 1),
             "constraints": edited_constraints,
@@ -1113,6 +1138,7 @@ def review_constraints(sid):
                            frozen_error=frozen_error,
                            preflight=preflight,
                            itinerary_view=itinerary_view,
+                           max_ratio_pct=_current_capacity_ratio_pct(merged) or _MAX_RATIO_PCT_DEFAULT,
                            active_page="task")
 
 
@@ -1164,6 +1190,18 @@ def review_resources(sid):
             parsed = json.loads(resources_json)
         except json.JSONDecodeError as e:
             flash(f"数据格式有误：{e}", "error")
+            return render_template("review_resources.html",
+                                   sid=sid, llm_resources=llm_resources,
+                                   resources_json=resources_json,
+                                   preflight=preflight,
+                                   itinerary_view=itinerary_view,
+                                   active_page="task")
+
+        # 机位表格编辑的服务端拦截:已预订团位/计划追加/备注剩余公务舱只收非负整数
+        # (2026-12-30 拍板-⑥,空值视为空白,负数/小数/非数字一律拒绝)。
+        seat_error = _validate_pair_seat_values(parsed)
+        if seat_error:
+            flash(f"机位数据校验失败：{seat_error}", "error")
             return render_template("review_resources.html",
                                    sid=sid, llm_resources=llm_resources,
                                    resources_json=resources_json,
@@ -1496,6 +1534,676 @@ def decide(sid):
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
     return redirect(url_for("session_status", sid=sid))
+
+
+# ─── 在线调整(what-if 试算 + 一键应用重跑,2026-12-30 拍板) ────────────────────
+# 口径:
+# - what-if 只在内存试算,不写任何任务数据(拍板-④);「应用」才把参数落盘并触发重跑;
+# - 试算与重跑用同一求解器(pipeline.solver.solve)、同一预检派生路径,
+#   页面注明「预计数以重跑结果为准」;
+# - 每次应用/回退留存修改前后完整快照(时间/修改值),调整页可一键回退到任一历史版;
+# - 确认/报错一律页面居中模态框(沿用 base.html 的 uiConfirm/openModal);
+# - 试算与重跑有进度指示;重跑口径超 300 秒按现有 SOLVER_TIME_LIMIT_SEC 兜底(拍板-⑦)。
+
+# 客座率上限(%)可调范围:默认 80,可填 50-100 整数(拍板-⑥)。
+_MAX_RATIO_PCT_MIN = 50
+_MAX_RATIO_PCT_MAX = 100
+_MAX_RATIO_PCT_DEFAULT = 80
+
+# what-if 试算在 Web 请求内同步完成:单阶段时间上限默认收紧到 15s
+# (1224 规模实测全程约 5s,重跑口径 300s 不变;超时未证最优时以重跑结果为准)。
+_WHATIF_TIME_LIMIT = float(os.environ.get("WHATIF_TIME_LIMIT_SEC", "15"))
+
+# EK 方案识别:方案「航空公司」字段含该关键字即视为 EK(阿联酋航空)方案。
+_EK_AIRLINE_KEYWORD = "阿联酋"
+
+# what-if 场景目录(建议卡,顺序即页面展示顺序)。
+_ADJUST_SCENARIOS = [
+    {"key": "topup", "title": "EK 三方案补录机位", "editable_pct": True,
+     "summary": "按总承运的 80%(可改)为 EK(阿联酋航空)三个方案补录计划追加机位"},
+    {"key": "ratio95", "title": "客座率上限放宽到 95%", "editable_pct": False,
+     "summary": "客座率上限(CAPACITY_RATIO.max_ratio)调整为 95%"},
+    {"key": "ratio100", "title": "客座率上限放宽到 100%", "editable_pct": False,
+     "summary": "客座率上限(CAPACITY_RATIO.max_ratio)调整为 100%"},
+    {"key": "remark_restore", "title": "备注公务舱恢复公式值", "editable_pct": False,
+     "summary": "移除方案备注中的公务舱用量上限,恢复按公式值(已预订团位+计划追加机位)"},
+    {"key": "combo", "title": "组合调整", "editable_pct": True,
+     "summary": "EK 补录机位 + 客座率上限 95% + 备注公务舱恢复公式值,三项同时应用"},
+]
+_ADJUST_SCENARIO_KEYS = {item["key"] for item in _ADJUST_SCENARIOS}
+
+
+def _current_capacity_ratio_pct(constraints):
+    """当前启用 CAPACITY_RATIO 规则的客座率上限(%);无该规则返回 None。"""
+    for c in constraints or []:
+        if c.get("type") != "capacity_ratio" or not c.get("enabled", True):
+            continue
+        ratio = (c.get("params") or {}).get("max_ratio")
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+            return round(float(ratio) * 100)
+    return None
+
+
+def _apply_max_ratio_to_constraints(constraints, pct):
+    """客座率上限写入 CAPACITY_RATIO 规则 params;任务缺该规则则注入一条硬规则。
+
+    返回 (新约束列表, 修改明细)。compiler.py 已读 params.max_ratio,求解器不改。
+    """
+    ratio = pct / 100.0
+    result = []
+    changes = []
+    found = False
+    for c in constraints or []:
+        c = dict(c)
+        if c.get("type") == "capacity_ratio":
+            found = True
+            params = dict(c.get("params") or {})
+            old = params.get("max_ratio")
+            if old != ratio:
+                params["max_ratio"] = ratio
+                c["params"] = params
+                old_pct = round(float(old) * 100) if isinstance(old, (int, float)) else "未设置"
+                changes.append(f"客座率上限:{old_pct}% → {pct}%")
+        result.append(c)
+    if not found:
+        result.append({
+            "id": "GLOBAL-CAPACITY-RATIO",
+            "type": "capacity_ratio",
+            "description": f"客座率上限:同一航班分配机位不可超过机位的 {pct}%(全局参数注入)",
+            "kind": "hard",
+            "weight": 100,
+            "source": "全局参数",
+            "params": {"target": "flight", "by_cabin": True, "max_ratio": ratio},
+            "enabled": True,
+        })
+        changes.append(f"客座率上限:任务缺该规则,已注入 {pct}% 硬规则")
+    return result, changes
+
+
+def _apply_max_ratio(constraints_doc, pct):
+    """文档版客座率上限写入(见 _apply_max_ratio_to_constraints)。"""
+    doc = copy.deepcopy(constraints_doc or {"version": 1, "constraints": []})
+    new_list, changes = _apply_max_ratio_to_constraints(doc.get("constraints", []), pct)
+    doc["constraints"] = new_list
+    return doc, changes
+
+
+def _pair_leg_totals(resources_doc, pair_attrs):
+    """方案全部航段的按舱位总承运(总机位):{舱位: [各段总数]}。"""
+    payload = resources_doc.get("resources", resources_doc) or {}
+    legs = {str(l.get("id")): (l.get("attrs") or {}) for l in payload.get("leg", []) or []}
+    flights = {str(f.get("id")): (f.get("attrs") or {}) for f in payload.get("flight", []) or []}
+    totals = {"F": [], "C": [], "Y": []}
+    for key in ("outbound", "return"):
+        itinerary = flights.get(str(pair_attrs.get(key, "")), {})
+        for leg_id in itinerary.get("leg_ids", []) or []:
+            caps = legs.get(str(leg_id), {}).get("总机位") or {}
+            for cabin in ("F", "C", "Y"):
+                value = caps.get(cabin)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    totals[cabin].append(int(value))
+    return totals
+
+
+def _apply_ek_topup(resources_doc, pct):
+    """EK 三方案按总承运 pct% 补录机位:计划追加 = max(原值, floor(最小总承运×pct%) - 已预订)。
+
+    只补录(上调)不下调;总承运取该方案全部航段的最小值(保守口径)。
+    返回 (新资源文档, 修改明细)。
+    """
+    doc = copy.deepcopy(resources_doc)
+    payload = doc.get("resources", doc) or {}
+    changes = []
+    for pair in payload.get("flight_pair", []) or []:
+        attrs = pair.get("attrs") or {}
+        if _EK_AIRLINE_KEYWORD not in str(attrs.get("航空公司") or ""):
+            continue
+        totals = _pair_leg_totals(doc, attrs)
+        reserved = dict(attrs.get("已预订团位") or {})
+        extra = dict(attrs.get("计划追加机位") or {})
+        touched = []
+        for cabin in ("F", "C", "Y"):
+            if not totals[cabin]:
+                continue
+            target = math.floor(min(totals[cabin]) * pct / 100)
+            if target <= 0:
+                continue
+            need = target - int(reserved.get(cabin) or 0)
+            if need > int(extra.get(cabin) or 0):
+                extra[cabin] = need
+                touched.append(f"{cabin} 舱计划追加机位 → {need}")
+        if touched:
+            attrs["计划追加机位"] = extra
+            changes.append(f"{pair.get('id')}:" + "、".join(touched))
+    return doc, changes
+
+
+# 与 pipeline/effective.py 同口径的备注公务舱识别;恢复时同步清结构化属性与原文表述。
+_REMARK_BUSINESS_REMAINING_RE = re.compile(r"剩余\s*\d+\s*个\s*公务舱")
+_REMARK_BUSINESS_SOLD_OUT_RE = re.compile(r"(?:已(?:经)?)?(?:没有|无)\s*公务舱")
+
+
+def _apply_remark_restore(resources_doc):
+    """备注公务舱恢复公式值:移除备注用量上限,公务舱回到 已预订+计划追加 公式。
+
+    返回 (新资源文档, 修改明细)。
+    """
+    doc = copy.deepcopy(resources_doc)
+    payload = doc.get("resources", doc) or {}
+    changes = []
+    for pair in payload.get("flight_pair", []) or []:
+        attrs = pair.get("attrs") or {}
+        has_attr = attrs.get("备注剩余公务舱") is not None
+        remark = str(attrs.get("备注") or "")
+        has_text = bool(
+            _REMARK_BUSINESS_REMAINING_RE.search(remark)
+            or _REMARK_BUSINESS_SOLD_OUT_RE.search(remark)
+        )
+        if not (has_attr or has_text):
+            continue
+        if has_attr:
+            attrs["备注剩余公务舱"] = None
+        if has_text:
+            new_remark = _REMARK_BUSINESS_REMAINING_RE.sub("", remark)
+            new_remark = _REMARK_BUSINESS_SOLD_OUT_RE.sub("", new_remark)
+            attrs["备注"] = new_remark.strip(" ;；,。") or None
+        changes.append(f"{pair.get('id')}:备注公务舱上限已移除,恢复按公式值")
+    return doc, changes
+
+
+def _adjust_scenario_patch(scenario, pct, constraints_doc, resources_doc):
+    """按场景生成试算补丁:返回 (新约束, 新资源, 修改明细)。只改内存副本(拍板-④)。"""
+    constraints_new = copy.deepcopy(constraints_doc)
+    resources_new = copy.deepcopy(resources_doc)
+    changes = []
+    if scenario in ("topup", "combo"):
+        resources_new, c = _apply_ek_topup(resources_new, pct)
+        changes += c
+    if scenario == "ratio95":
+        constraints_new, c = _apply_max_ratio(constraints_new, 95)
+        changes += c
+    if scenario == "ratio100":
+        constraints_new, c = _apply_max_ratio(constraints_new, 100)
+        changes += c
+    if scenario in ("remark_restore", "combo"):
+        resources_new, c = _apply_remark_restore(resources_new)
+        changes += c
+    if scenario == "combo":
+        constraints_new, c = _apply_max_ratio(constraints_new, 95)
+        changes += c
+    return constraints_new, resources_new, changes
+
+
+def _seat_number_error(pair_id, field, cabin, value):
+    return f"方案 {pair_id} 的{field}({cabin} 舱)必须是非负整数,收到:{value!r}"
+
+
+def _validate_pair_seat_values(doc):
+    """机位编辑服务端校验:已预订团位/计划追加机位/备注剩余公务舱只收非负整数或空。
+
+    返回第一条错误信息;全部合法返回 None。
+    """
+    payload = (doc or {}).get("resources", doc) or {}
+    for pair in payload.get("flight_pair", []) or []:
+        attrs = pair.get("attrs") or {}
+        pair_id = pair.get("id", "?")
+        for field in ("已预订团位", "计划追加机位", "已预订团位数量", "计划追加机位数量"):
+            values = attrs.get(field)
+            if not isinstance(values, dict):
+                continue
+            for cabin, value in values.items():
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    return _seat_number_error(pair_id, field, cabin, value)
+        value = attrs.get("备注剩余公务舱")
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+        ):
+            return _seat_number_error(pair_id, "备注剩余公务舱", "C", value)
+    return None
+
+
+def _diff_resources_seats(old_doc, new_doc):
+    """对比两版资源文档的方案机位差异,生成「参数明细」行(手动修改确认用)。"""
+    def _pair_map(doc):
+        payload = (doc or {}).get("resources", doc) or {}
+        return {
+            str(p.get("id")): (p.get("attrs") or {})
+            for p in payload.get("flight_pair", []) or []
+        }
+    old_pairs = _pair_map(old_doc)
+    new_pairs = _pair_map(new_doc)
+    changes = []
+    for pair_id, new_attrs in new_pairs.items():
+        old_attrs = old_pairs.get(pair_id, {})
+        for field in ("已预订团位", "计划追加机位"):
+            old_values = old_attrs.get(field) or {}
+            new_values = new_attrs.get(field) or {}
+            for cabin in ("F", "C", "Y"):
+                old_v = old_values.get(cabin)
+                new_v = new_values.get(cabin)
+                if old_v != new_v:
+                    fmt = lambda v: "空白" if v is None else v
+                    changes.append(f"{pair_id} {field} {cabin} 舱:{fmt(old_v)} → {fmt(new_v)}")
+        old_remark = old_attrs.get("备注剩余公务舱")
+        new_remark = new_attrs.get("备注剩余公务舱")
+        if old_remark != new_remark:
+            fmt = lambda v: "无" if v is None else v
+            changes.append(f"{pair_id} 备注剩余公务舱:{fmt(old_remark)} → {fmt(new_remark)}")
+        old_note = str(old_attrs.get("备注") or "")
+        new_note = str(new_attrs.get("备注") or "")
+        if old_note != new_note:
+            changes.append(f"{pair_id} 备注已修改")
+    return changes
+
+
+def _solve_docs_in_memory(constraints_doc, resources_doc, preflight_report,
+                          confirmations, time_limit_sec):
+    """用任务文档在内存中跑求解(与 Solver Lambda 同一求解器、同一预检派生)。
+
+    what-if 试算与 fake-token 测试任务的重跑共用;不写任何任务数据。
+    """
+    from pipeline.constraints import load_constraints
+    from pipeline.resources import load_resources
+    from pipeline.solver import Solution, solve
+
+    # tempfile 目录仅承载 load_constraints/load_resources 的文件形参。
+    with tempfile.TemporaryDirectory(prefix="cyts-whatif-") as tmp:
+        cpath = Path(tmp) / "constraints.json"
+        rpath = Path(tmp) / "resources.json"
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(constraints_doc, f, ensure_ascii=False)
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump(resources_doc, f, ensure_ascii=False)
+        constraints = load_constraints(cpath)
+        resources = load_resources(rpath)
+
+    effective_config = None
+    if preflight_report:
+        from pipeline.effective import COST_UNRESOLVED, derive_effective_config
+        from pipeline.preflight import assert_gate_open, new_confirmation_store
+
+        store = confirmations or new_confirmation_store(
+            preflight_report.get("file_version", "")
+        )
+        assert_gate_open(preflight_report, store)
+        effective_config = derive_effective_config(preflight_report, store)
+        if effective_config.cost_mode == COST_UNRESOLVED:
+            raise ValueError(effective_config.cost_reason or "缺价模式未确认,禁止求解")
+
+    result = solve(
+        constraints,
+        resources,
+        time_limit_sec=time_limit_sec,
+        effective_config=effective_config,
+    )
+    if isinstance(result, Solution):
+        return {
+            "status": result.status,
+            "num_assigned": len(result.assignments),
+            "num_unassigned": len(result.unassigned),
+            "convenience_score": result.convenience_score,
+        }
+    return {
+        "status": "INFEASIBLE",
+        "message": result.message,
+        "num_assigned": 0,
+        "num_unassigned": 0,
+        "convenience_score": 0,
+    }
+
+
+def _adjust_session_docs(sid):
+    """读取在线调整所需的任务文档;缺关键文档(constraints/resources)返回 None。"""
+    constraints = _load_s3_json(f"sessions/{sid}/constraints.json")
+    resources = _load_s3_json(f"sessions/{sid}/resources.json")
+    if not constraints or not resources:
+        return None
+    return {
+        "constraints": constraints,
+        "resources": resources,
+        "preflight_report": _load_s3_json(f"sessions/{sid}/preflight_report.json"),
+        "confirmations": _load_s3_json(f"sessions/{sid}/preflight_confirmations.json"),
+    }
+
+
+def _adjust_history_index(sid):
+    index = _load_s3_json(f"sessions/{sid}/adjust_history/index.json")
+    if not isinstance(index, dict) or not isinstance(index.get("versions"), list):
+        return {"version": 1, "versions": []}
+    return index
+
+
+def _save_adjust_version(sid, *, kind, summary, changes, constraints_doc,
+                         resources_doc, actor):
+    """留存一版完整快照(拍板-③):时间/操作人/修改明细 + 约束与资源全文。"""
+    index = _adjust_history_index(sid)
+    vid = (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+           + "-" + uuid.uuid4().hex[:6])
+    entry = {
+        "id": vid,
+        "time": _now_iso(),
+        "kind": kind,
+        "summary": summary,
+        "changes": changes,
+        "actor": actor,
+    }
+    _put_s3_json(f"sessions/{sid}/adjust_history/{vid}.json", {
+        **entry,
+        "constraints": constraints_doc,
+        "resources": resources_doc,
+    })
+    index["versions"].append(entry)
+    _put_s3_json(f"sessions/{sid}/adjust_history/index.json", index)
+    return vid
+
+
+def _load_adjust_version(sid, vid):
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,40}", vid or ""):
+        return None
+    return _load_s3_json(f"sessions/{sid}/adjust_history/{vid}.json")
+
+
+def _ensure_baseline_version(sid, docs, actor):
+    """首次应用/回退前把当前任务数据留为「调整前基线」版,保证任何上一版可回退。"""
+    if _adjust_history_index(sid)["versions"]:
+        return
+    _save_adjust_version(
+        sid, kind="baseline", summary="调整前基线", changes=[],
+        constraints_doc=docs["constraints"], resources_doc=docs["resources"],
+        actor=actor,
+    )
+
+
+def _adjust_state(sid):
+    state = _load_s3_json(f"sessions/{sid}/adjust_state.json")
+    if not isinstance(state, dict) or not isinstance(state.get("dismissed"), list):
+        return {"dismissed": []}
+    return state
+
+
+def _trigger_rerun(sid, constraints_doc):
+    """触发新一轮求解:复用 decide/重新调整回路的服务端逻辑,自动代确认规则,
+    跳过逐步确认页(拍板-效果1)。调用前须已写好 resources.json/constraints.json。
+
+    返回 (错误信息或 None, 是否已自动代确认)。
+    """
+    decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
+    if not decision:
+        return "当前任务不在待决策状态,无法重新匹配", False
+    task_token = decision.get("task_token", "")
+    if task_token.startswith("fake-"):
+        # 测试任务:本地直接重跑求解并落盘(与 Solver 同一路径)。
+        docs = _adjust_session_docs(sid)
+        try:
+            result_doc = _solve_docs_in_memory(
+                docs["constraints"], docs["resources"],
+                docs["preflight_report"], docs["confirmations"],
+                float(os.environ.get("SOLVER_TIME_LIMIT_SEC", "300")),
+            )
+        except Exception as exc:
+            return f"重新求解失败:{exc}", False
+        _put_s3_json(f"sessions/{sid}/solve_result.json", result_doc)
+        _api_delete(f"sessions/{sid}/review_decision.json")
+        meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+        meta["step"] = "done"
+        _put_s3_json(f"sessions/{sid}/meta.json", meta)
+        return None, True
+    try:
+        sfn.send_task_success(
+            taskToken=task_token,
+            output=json.dumps({"action": "loop"}, ensure_ascii=False),
+        )
+    except ClientError as exc:
+        return (f"恢复工作流失败:{exc.response['Error'].get('Code', 'AWS错误')}",
+                False)
+    # 等状态机进入规则确认(写出新一轮 review_constraints.json),再代用户确认。
+    # 超时不阻断:任务停在规则审核页,用户手动确认同样生效(资源/规则已落盘)。
+    review = None
+    deadline = time.time() + 24
+    while time.time() < deadline:
+        review = _load_s3_json(f"sessions/{sid}/review_constraints.json")
+        if review and review.get("task_token"):
+            break
+        time.sleep(2)
+    auto_confirmed = False
+    if review and review.get("task_token"):
+        try:
+            sfn.send_task_success(
+                taskToken=review["task_token"],
+                output=json.dumps(
+                    {"constraints_json": constraints_doc}, ensure_ascii=False
+                ),
+            )
+            auto_confirmed = True
+        except ClientError:
+            auto_confirmed = False
+    # 清掉旧结果与决策等待态,任务页进度进入求解。
+    for key in ("solve_result.json", "solution.csv", "stats.csv",
+                "review_decision.json"):
+        _api_delete(f"sessions/{sid}/{key}")
+    if auto_confirmed:
+        _api_delete(f"sessions/{sid}/review_constraints.json")
+    meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
+    meta["step"] = "solving" if auto_confirmed else "reviewing_constraints"
+    _put_s3_json(f"sessions/{sid}/meta.json", meta)
+    return None, auto_confirmed
+
+
+def _parse_pct(raw, *, default, lo, hi):
+    """解析百分比参数;非法值返回 default 并钳制到 [lo, hi]。"""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        value = default
+    return max(lo, min(hi, value))
+
+
+@app.route("/session/<sid>/adjust")
+def adjust_page(sid):
+    """在线调整建议页:基线条 + what-if 建议卡 + 详细修改区 + 历史快照。"""
+    solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
+    if not solve_result:
+        flash("航班分配尚未完成,无法在线调整", "error")
+        return redirect(url_for("session_status", sid=sid))
+    docs = _adjust_session_docs(sid)
+    if not docs:
+        flash("任务数据不完整,无法在线调整", "error")
+        return redirect(url_for("result", sid=sid))
+    can_rerun = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
+    itinerary_view = _itinerary_resource_view(
+        docs["resources"], _preflight_state(sid)
+    )
+    baseline = {
+        "assigned": solve_result.get("num_assigned", 0),
+        "unassigned": solve_result.get("num_unassigned", 0),
+    }
+    return render_template(
+        "adjust.html",
+        sid=sid,
+        baseline=baseline,
+        can_rerun=can_rerun,
+        scenarios=_ADJUST_SCENARIOS,
+        ratio_pct=_current_capacity_ratio_pct(
+            docs["constraints"].get("constraints", [])
+        ) or _MAX_RATIO_PCT_DEFAULT,
+        ratio_min=_MAX_RATIO_PCT_MIN,
+        ratio_max=_MAX_RATIO_PCT_MAX,
+        topup_pct_default=80,
+        history=list(reversed(_adjust_history_index(sid)["versions"])),
+        dismissed=_adjust_state(sid)["dismissed"],
+        itinerary_view=itinerary_view,
+        resources_obj=docs["resources"],
+        active_page="task",
+    )
+
+
+def _custom_patch_from_form(sid, docs):
+    """详细修改区提交:解析表格化机位编辑 + 全局客座率,返回 (约束, 资源, 明细, 错误)。"""
+    raw = request.form.get("resources_json", "")
+    try:
+        resources_new = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return None, None, None, f"机位数据不是合法 JSON:{exc}"
+    seat_error = _validate_pair_seat_values(resources_new)
+    if seat_error:
+        return None, None, None, seat_error
+    try:
+        resources_new = normalize_resources_document(
+            resources_new,
+            person_required_fields=_person_required_fields_for_session(sid),
+        )
+        resources_new = _attach_execution_config(sid, resources_new)
+    except ResourceValidationError as exc:
+        return None, None, None, f"资源校验失败:{exc}"
+    ratio_pct = _parse_pct(
+        request.form.get("max_ratio_pct"),
+        default=_MAX_RATIO_PCT_DEFAULT,
+        lo=_MAX_RATIO_PCT_MIN, hi=_MAX_RATIO_PCT_MAX,
+    )
+    constraints_new, ratio_changes = _apply_max_ratio(
+        docs["constraints"], ratio_pct
+    )
+    changes = _diff_resources_seats(docs["resources"], resources_new) + ratio_changes
+    return constraints_new, resources_new, changes, None
+
+
+@app.route("/session/<sid>/adjust/whatif", methods=["POST"])
+def adjust_whatif(sid):
+    """单场景 what-if 试算:只在内存跑求解,不写任务数据(拍板-④)。
+
+    页面按场景串行调用,逐卡显示「预计多分 N 人」(拍板-⑦进度指示)。
+    """
+    scenario = request.form.get("scenario", "")
+    docs = _adjust_session_docs(sid)
+    if not docs:
+        return jsonify({"error": "任务数据不完整,无法试算"}), 400
+    if scenario == "custom":
+        constraints_new, resources_new, changes, error = _custom_patch_from_form(sid, docs)
+        if error:
+            return jsonify({"error": error}), 400
+    else:
+        if scenario not in _ADJUST_SCENARIO_KEYS:
+            return jsonify({"error": "未知场景"}), 400
+        pct = _parse_pct(request.form.get("pct"), default=80, lo=1, hi=100)
+        constraints_new, resources_new, changes = _adjust_scenario_patch(
+            scenario, pct, docs["constraints"], docs["resources"]
+        )
+    try:
+        estimate = _solve_docs_in_memory(
+            constraints_new, resources_new,
+            docs["preflight_report"], docs["confirmations"],
+            _WHATIF_TIME_LIMIT,
+        )
+    except Exception as exc:
+        return jsonify({"error": f"试算失败:{exc}"}), 500
+    baseline = _load_s3_json(f"sessions/{sid}/solve_result.json") or {}
+    base_assigned = baseline.get("num_assigned", 0)
+    return jsonify({
+        "scenario": scenario,
+        "changes": changes,
+        "estimated": estimate,
+        "baseline_assigned": base_assigned,
+        "delta_assigned": estimate.get("num_assigned", 0) - base_assigned,
+    })
+
+
+def _apply_and_rerun(sid, docs, constraints_new, resources_new, changes, *,
+                     kind, summary):
+    """应用落盘 + 留快照 + 触发重跑(建议卡应用与详细修改重跑共用)。
+
+    返回重定向响应;错误经 flash 呈现(页面居中模态框/toast)。
+    """
+    actor = (g.current_user or {}).get("email", "")
+    _ensure_baseline_version(sid, docs, actor)
+    _put_s3_json(f"sessions/{sid}/resources.json", resources_new)
+    # constraints.json 同步落盘:状态机 SaveApprovedConstraints 会以同一内容覆盖;
+    # 自动代确认失败时规则审核页以本版为基线。
+    _put_s3_json(f"sessions/{sid}/constraints.json", constraints_new)
+    _save_adjust_version(
+        sid, kind=kind, summary=summary, changes=changes,
+        constraints_doc=constraints_new, resources_doc=resources_new, actor=actor,
+    )
+    error, auto_confirmed = _trigger_rerun(sid, constraints_new)
+    if error:
+        flash(f"调整已保存,但触发重新匹配失败:{error}", "error")
+        return redirect(url_for("adjust_page", sid=sid))
+    if auto_confirmed:
+        flash("已应用调整并触发重新匹配,正在求解…", "info")
+    else:
+        flash("调整已保存;请在规则审核页确认后开始求解", "info")
+    return redirect(url_for("session_status", sid=sid))
+
+
+@app.route("/session/<sid>/adjust/apply", methods=["POST"])
+def adjust_apply(sid):
+    """建议卡「应用并重跑」:写入任务数据并直接触发重新求解(跳过逐步确认页)。"""
+    scenario = request.form.get("scenario", "")
+    docs = _adjust_session_docs(sid)
+    if not docs:
+        flash("任务数据不完整,无法应用调整", "error")
+        return redirect(url_for("result", sid=sid))
+    if scenario == "custom":
+        constraints_new, resources_new, changes, error = _custom_patch_from_form(sid, docs)
+        if error:
+            flash(f"详细修改校验失败:{error}", "error")
+            return redirect(url_for("adjust_page", sid=sid))
+        summary = "手动详细修改"
+        kind = "manual"
+    else:
+        if scenario not in _ADJUST_SCENARIO_KEYS:
+            flash("未知调整场景", "error")
+            return redirect(url_for("adjust_page", sid=sid))
+        pct = _parse_pct(request.form.get("pct"), default=80, lo=1, hi=100)
+        constraints_new, resources_new, changes = _adjust_scenario_patch(
+            scenario, pct, docs["constraints"], docs["resources"]
+        )
+        summary = next(
+            item["title"] for item in _ADJUST_SCENARIOS if item["key"] == scenario
+        )
+        if scenario in ("topup", "combo"):
+            summary += f"({pct}%)"
+        kind = "apply"
+    return _apply_and_rerun(
+        sid, docs, constraints_new, resources_new, changes,
+        kind=kind, summary=summary,
+    )
+
+
+@app.route("/session/<sid>/adjust/dismiss", methods=["POST"])
+def adjust_dismiss(sid):
+    """建议卡「忽略」:记录后该卡不再提示(只写忽略状态,不改任务数据)。"""
+    scenario = request.form.get("scenario", "")
+    if scenario not in _ADJUST_SCENARIO_KEYS:
+        return jsonify({"error": "未知场景"}), 400
+    state = _adjust_state(sid)
+    if scenario not in state["dismissed"]:
+        state["dismissed"].append(scenario)
+    _put_s3_json(f"sessions/{sid}/adjust_state.json", state)
+    return jsonify({"ok": True, "dismissed": state["dismissed"]})
+
+
+@app.route("/session/<sid>/adjust/rollback", methods=["POST"])
+def adjust_rollback(sid):
+    """一键回退到任一历史版本:恢复快照数据并触发重跑(拍板-③)。"""
+    vid = request.form.get("version_id", "")
+    version = _load_adjust_version(sid, vid)
+    if not version:
+        flash("历史版本不存在,无法回退", "error")
+        return redirect(url_for("adjust_page", sid=sid))
+    docs = _adjust_session_docs(sid)
+    if not docs:
+        flash("任务数据不完整,无法回退", "error")
+        return redirect(url_for("adjust_page", sid=sid))
+    constraints_new = version["constraints"]
+    resources_new = version["resources"]
+    changes = _diff_resources_seats(docs["resources"], resources_new) or ["恢复为快照版本"]
+    return _apply_and_rerun(
+        sid, docs, constraints_new, resources_new, changes,
+        kind="rollback",
+        summary=f"回退到 {version.get('time', '')} 的版本({version.get('summary', '')})",
+    )
 
 
 @app.route("/session/<sid>/download/<filename>")

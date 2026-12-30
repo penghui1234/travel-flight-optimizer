@@ -189,6 +189,18 @@ code { background: #f1f5f9; padding: 2px 6px; border-radius: 3px; font-size: 0.8
     {% endmacro %}
 
     <form method="post">
+      <section class="constraint-section">
+        <div class="constraint-section-header" style="background:#eff6ff;color:#1d4ed8">
+          <h3>全局参数</h3>
+          <span>作用于本轮求解</span>
+        </div>
+        <div style="padding:12px 14px;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 7px 7px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          <label style="font-size:0.86rem">客座率上限
+            <input type="number" name="max_ratio_pct" value="{{ max_ratio_pct }}" min="50" max="100" style="width:70px;margin:0 4px"> %
+          </label>
+          <span style="font-size:0.76rem;color:#94a3b8">50-100 整数;保存时写入「座位比例」规则,任务缺该规则时自动注入</span>
+        </div>
+      </section>
       {% if frozen_error %}
       <div class="frozen-error"><b>冻结层不可用:</b>{{ frozen_error }}</div>
       {% endif %}

@@ -1,0 +1,453 @@
+# -*- coding: utf-8 -*-
+"""在线调整+重新匹配(2026-12-30 拍板):机位表格编辑/客座率参数/what-if 试算/
+一键应用重跑/快照回退/结果页入口的定向测试。"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+
+import pytest
+
+_boto3 = sys.modules.get("boto3")
+if _boto3 is not None and not hasattr(_boto3, "resource"):
+    for _name in ("boto3", "botocore", "botocore.config", "botocore.exceptions"):
+        sys.modules.pop(_name, None)
+
+os.environ.setdefault("AWS_REGION", "cn-north-1")
+os.environ.setdefault("BUCKET", "test-bucket")
+os.environ.setdefault("STATE_MACHINE_ARN", "arn:aws:states:cn-north-1:123:stateMachine:test")
+os.environ.setdefault("DEFAULT_ADMIN_EMAIL", "admin@example.com")
+
+import web.app as web_app  # noqa: E402
+from factories import demo_constraints, demo_resources  # noqa: E402
+
+SID = "adjustsid01"
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    def _fake_auth():
+        web_app.g.current_user = {
+            "sub": "tester", "email": "tester@example.com",
+            "role": "admin", "status": "active",
+        }
+        return None
+
+    web_app._clear_read_caches()
+    monkeypatch.setattr(web_app, "_authenticate_request", _fake_auth)
+    web_app.app.config["TESTING"] = True
+    yield web_app.app.test_client()
+    web_app._clear_read_caches()
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    """单字典伪 S3:_load_s3_json/_put_s3_json 同源,应用落盘对后续读取可见。"""
+    objects = {}
+
+    monkeypatch.setattr(web_app, "_load_s3_json", lambda key: objects.get(key))
+    monkeypatch.setattr(
+        web_app, "_put_s3_json", lambda key, data: objects.__setitem__(key, data)
+    )
+
+    class _S3Stub:
+        def delete_object(self, Bucket=None, Key=None, **kwargs):
+            objects.pop(Key, None)
+            return None
+
+        def get_object(self, Bucket=None, Key=None, **kwargs):
+            if Key and Key.endswith("solution.csv"):
+                text = (
+                    "人员ID,求解状态,属地城市,户籍号,未分配原因\n"
+                    "P009,未分配,北京,HJ-9,机位不足\n"
+                )
+                return {"Body": io.BytesIO(text.encode("utf-8-sig"))}
+            raise AssertionError(f"unexpected S3 get_object: {Key}")
+
+    monkeypatch.setattr(web_app, "s3", _S3Stub())
+    return objects
+
+
+def _constraints_doc():
+    items = []
+    for c in demo_constraints():
+        items.append({
+            "id": c.id,
+            "kind": c.kind.value if hasattr(c.kind, "value") else c.kind,
+            "type": c.type.value if hasattr(c.type, "value") else c.type,
+            "params": dict(c.params),
+            "description": c.description,
+            "source": c.source,
+            "weight": c.weight,
+            "enabled": True,
+        })
+    return {"version": 1, "constraints": items, "validation": {}}
+
+
+def _legacy_resources_doc():
+    rs = demo_resources()
+    return {
+        "version": 1,
+        "resources": {
+            "person": [{"id": r.id, "attrs": dict(r.attrs)} for r in rs.persons],
+            "flight": [{"id": r.id, "attrs": dict(r.attrs)} for r in rs.flights],
+            "flight_pair": [{"id": r.id, "attrs": dict(r.attrs)} for r in rs.flight_pairs],
+            "connection": [],
+            "airline": [],
+        },
+    }
+
+
+def _install_session(store, *, baseline_assigned=4):
+    store[f"sessions/{SID}/meta.json"] = {
+        "session_id": SID, "owner_sub": "tester",
+        "step": "done", "execution_arn": "",
+    }
+    store[f"sessions/{SID}/constraints.json"] = _constraints_doc()
+    store[f"sessions/{SID}/resources.json"] = _legacy_resources_doc()
+    store[f"sessions/{SID}/solve_result.json"] = {
+        "status": "OPTIMAL", "num_assigned": baseline_assigned,
+        "num_unassigned": 1, "convenience_score": 0, "cost_score": 0,
+    }
+    store[f"sessions/{SID}/review_decision.json"] = {
+        "session_id": SID, "step": "decision", "task_token": "fake-token",
+    }
+
+
+def _constraint_form_rows(doc, *, skip_ratio=False):
+    fields = {}
+    rows = [
+        c for c in doc["constraints"]
+        if not (skip_ratio and c["type"] == "capacity_ratio")
+    ]
+    fields["constraint_count"] = str(len(rows))
+    for i, c in enumerate(rows):
+        fields[f"id_{i}"] = c["id"]
+        fields[f"type_{i}"] = c["type"]
+        fields[f"description_{i}"] = c["description"]
+        fields[f"kind_{i}"] = c["kind"]
+        fields[f"weight_{i}"] = str(c["weight"])
+        fields[f"source_{i}"] = c["source"]
+        fields[f"enabled_{i}"] = "1"
+    return fields
+
+
+# ── 单元级:场景补丁 ────────────────────────────────────────────────────────
+
+
+def _itinerary_doc():
+    legs = [
+        {"id": "L1", "attrs": {"航班号": "EK1", "总机位": {"F": 8, "C": 42, "Y": 304}}},
+        {"id": "L2", "attrs": {"航班号": "EK2", "总机位": {"F": 8, "C": 42, "Y": 304}}},
+    ]
+    flights = [
+        {"id": "IT-O", "attrs": {"行程类型": "itinerary", "leg_ids": ["L1"]}},
+        {"id": "IT-R", "attrs": {"行程类型": "itinerary", "leg_ids": ["L2"]}},
+    ]
+    pairs = [
+        {"id": "PAIR-EK", "attrs": {
+            "outbound": "IT-O", "return": "IT-R", "航空公司": "阿联酋航空",
+            "已预订团位": {"F": None, "C": 5, "Y": None},
+            "计划追加机位": {"F": None, "C": None, "Y": None}}},
+        {"id": "PAIR-AF", "attrs": {
+            "outbound": "IT-O", "return": "IT-R", "航空公司": "法国航空",
+            "已预订团位": {"F": None, "C": None, "Y": None},
+            "计划追加机位": {"F": None, "C": 10, "Y": None}}},
+    ]
+    return {"version": 2, "resources": {
+        "leg": legs, "flight": flights, "flight_pair": pairs}}
+
+
+def test_ek_topup_fills_extra_by_min_total_ratio():
+    doc, changes = web_app._apply_ek_topup(_itinerary_doc(), 80)
+    payload = doc["resources"]["flight_pair"]
+    ek = next(p for p in payload if p["id"] == "PAIR-EK")["attrs"]
+    # floor(42*0.8)=33,已预订 5 → 追加 28;F floor(8*0.8)=6;Y floor(304*0.8)=243。
+    assert ek["计划追加机位"] == {"F": 6, "C": 28, "Y": 243}
+    af = next(p for p in payload if p["id"] == "PAIR-AF")["attrs"]
+    assert af["计划追加机位"] == {"F": None, "C": 10, "Y": None}
+    assert any("PAIR-EK" in c for c in changes)
+    # 只补录不下调:已按 80% 补录后再按 50% 试算,原值保持不变。
+    doc2, changes2 = web_app._apply_ek_topup(doc, 50)
+    ek2 = next(p for p in doc2["resources"]["flight_pair"]
+               if p["id"] == "PAIR-EK")["attrs"]
+    assert ek2["计划追加机位"] == {"F": 6, "C": 28, "Y": 243}
+    assert not any("PAIR-EK" in c for c in changes2)
+
+
+def test_remark_restore_clears_attr_and_text():
+    doc = _itinerary_doc()
+    pair = doc["resources"]["flight_pair"][0]["attrs"]
+    pair["备注剩余公务舱"] = 3
+    pair["备注"] = "该航班剩余3个公务舱"
+    pair2 = doc["resources"]["flight_pair"][1]["attrs"]
+    pair2["备注剩余公务舱"] = 0
+    pair2["备注"] = "该航班已没有公务舱"
+    new_doc, changes = web_app._apply_remark_restore(doc)
+    p1 = new_doc["resources"]["flight_pair"][0]["attrs"]
+    p2 = new_doc["resources"]["flight_pair"][1]["attrs"]
+    assert p1["备注剩余公务舱"] is None
+    assert p1["备注"] is None or "公务舱" not in p1["备注"]
+    assert p2["备注剩余公务舱"] is None
+    assert p2["备注"] is None or "公务舱" not in p2["备注"]
+    assert len(changes) == 2
+
+
+def test_max_ratio_update_and_inject():
+    doc = _constraints_doc()
+    new_doc, changes = web_app._apply_max_ratio(doc, 95)
+    ratio = next(c for c in new_doc["constraints"] if c["type"] == "capacity_ratio")
+    assert ratio["params"]["max_ratio"] == 0.95
+    assert changes
+    # 缺该规则则注入。
+    doc["constraints"] = [c for c in doc["constraints"] if c["type"] != "capacity_ratio"]
+    new_doc2, changes2 = web_app._apply_max_ratio(doc, 100)
+    injected = next(c for c in new_doc2["constraints"] if c["type"] == "capacity_ratio")
+    assert injected["id"] == "GLOBAL-CAPACITY-RATIO"
+    assert injected["params"]["max_ratio"] == 1.0
+    assert any("注入" in c for c in changes2)
+
+
+# ── 机位表格保存回写 + 非法输入拦截 ────────────────────────────────────────
+
+
+def test_seat_table_save_roundtrip(client, store):
+    _install_session(store)
+    store[f"sessions/{SID}/review_resources.json"] = {
+        "session_id": SID, "step": "resources", "task_token": "fake-token",
+    }
+    doc = _legacy_resources_doc()
+    pair = doc["resources"]["flight_pair"][0]
+    pair["attrs"]["已预订团位"] = {"F": None, "C": 15, "Y": 40}
+    pair["attrs"]["计划追加机位"] = {"F": None, "C": 3, "Y": None}
+    pair["attrs"]["备注"] = "该航班剩余3个公务舱"
+    resp = client.post(
+        f"/session/{SID}/review/resources",
+        data={"resources_json": json.dumps(doc, ensure_ascii=False)},
+    )
+    assert resp.status_code == 302
+    written = store[f"sessions/{SID}/resources.json"]
+    written_pair = written["resources"]["flight_pair"][0]["attrs"]
+    assert written_pair["已预订团位"] == {"F": None, "C": 15, "Y": 40}
+    assert written_pair["计划追加机位"] == {"F": None, "C": 3, "Y": None}
+    assert written_pair["备注"] == "该航班剩余3个公务舱"
+
+
+@pytest.mark.parametrize("bad_value", [-1, 3.5, "abc", True])
+def test_invalid_seat_values_rejected(client, store, bad_value):
+    _install_session(store)
+    store[f"sessions/{SID}/review_resources.json"] = {
+        "session_id": SID, "step": "resources", "task_token": "fake-token",
+    }
+    before = store[f"sessions/{SID}/resources.json"]
+    doc = _legacy_resources_doc()
+    doc["resources"]["flight_pair"][0]["attrs"]["已预订团位"] = {"C": bad_value}
+    resp = client.post(
+        f"/session/{SID}/review/resources",
+        data={"resources_json": json.dumps(doc, ensure_ascii=False)},
+    )
+    assert resp.status_code == 200
+    assert "校验失败".encode("utf-8") in resp.data
+    # 非法输入不落盘:resources.json 仍是修改前内容。
+    assert store[f"sessions/{SID}/resources.json"] is before
+
+
+# ── 规则确认页全局参数:max_ratio 写入与注入 ────────────────────────────────
+
+
+def test_review_constraints_writes_max_ratio(client, store):
+    _install_session(store)
+    store[f"sessions/{SID}/review_constraints.json"] = {
+        "session_id": SID, "step": "constraints", "task_token": "fake-token",
+    }
+    form = _constraint_form_rows(_constraints_doc())
+    form["max_ratio_pct"] = "95"
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 302
+    written = store[f"sessions/{SID}/constraints.json"]
+    ratio = next(c for c in written["constraints"] if c["type"] == "capacity_ratio")
+    assert ratio["params"]["max_ratio"] == 0.95
+
+
+def test_review_constraints_injects_missing_ratio(client, store):
+    _install_session(store)
+    store[f"sessions/{SID}/review_constraints.json"] = {
+        "session_id": SID, "step": "constraints", "task_token": "fake-token",
+    }
+    form = _constraint_form_rows(_constraints_doc(), skip_ratio=True)
+    form["max_ratio_pct"] = "100"
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 302
+    written = store[f"sessions/{SID}/constraints.json"]
+    injected = next(c for c in written["constraints"] if c["type"] == "capacity_ratio")
+    assert injected["id"] == "GLOBAL-CAPACITY-RATIO"
+    assert injected["params"]["max_ratio"] == 1.0
+    assert injected["enabled"] is True
+
+
+@pytest.mark.parametrize("bad", ["30", "abc", "120", "1.5"])
+def test_review_constraints_rejects_bad_ratio(client, store, bad):
+    _install_session(store)
+    store[f"sessions/{SID}/review_constraints.json"] = {
+        "session_id": SID, "step": "constraints", "task_token": "fake-token",
+    }
+    form = _constraint_form_rows(_constraints_doc())
+    form["max_ratio_pct"] = bad
+    resp = client.post(f"/session/{SID}/review/constraints", data=form)
+    assert resp.status_code == 400
+
+
+def test_injected_ratio_compiles_with_expected_limit():
+    """注入/改写后的 max_ratio 编译生效:cap=8 时 95% → 上限 7,100% → 8。"""
+    from ortools.sat.python import cp_model
+
+    from factories import make_person, make_resources
+    from pipeline.compiler import compile_model
+    from pipeline.constraints import ConstraintIR
+
+    base = demo_resources()
+    # 8 名经济舱人员(户籍号各不相同,避免同组约束干扰),需求足够顶到上限。
+    persons = [
+        make_person(f"Y{i:02d}", cabin="经济舱", household=f"HJ-{i}")
+        for i in range(8)
+    ]
+    resources = make_resources(persons, base.flights, base.flight_pairs)
+
+    def _max_y(ratio):
+        rule = ConstraintIR(
+            id="GLOBAL-CAPACITY-RATIO", kind="hard", type="capacity_ratio",
+            params={"target": "flight", "by_cabin": True, "max_ratio": ratio},
+            description=f"客座率上限 {ratio:.0%}", source="全局参数",
+        )
+        ctx = compile_model([rule], resources)
+        y_var = ctx.seats_used["CA1234"]["Y"]
+        ctx.model.maximize(y_var)
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = 5
+        status = solver.solve(ctx.model)
+        assert status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+        return int(solver.value(y_var))
+
+    assert _max_y(0.95) == 7
+    assert _max_y(1.0) == 8
+
+
+# ── what-if 预计数与 fake 重跑一致 ─────────────────────────────────────────
+
+
+def test_whatif_estimate_matches_fake_rerun(client, store):
+    _install_session(store)
+    resp = client.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio100"})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["estimated"]["status"] in ("OPTIMAL", "FEASIBLE")
+    estimated = data["estimated"]["num_assigned"]
+
+    resp = client.post(
+        f"/session/{SID}/adjust/apply", data={"scenario": "ratio100"}
+    )
+    assert resp.status_code == 302
+    result = store[f"sessions/{SID}/solve_result.json"]
+    # 预计数与重跑必须同一求解器同一路径:两次人数一致。
+    assert result["num_assigned"] == estimated
+    # 一键应用跳过逐步确认页:决策等待态清除,任务直接到 done。
+    assert f"sessions/{SID}/review_decision.json" not in store
+    assert store[f"sessions/{SID}/meta.json"]["step"] == "done"
+
+
+def test_whatif_does_not_touch_session_data(client, store):
+    _install_session(store)
+    before_constraints = store[f"sessions/{SID}/constraints.json"]
+    before_resources = store[f"sessions/{SID}/resources.json"]
+    resp = client.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio95"})
+    assert resp.status_code == 200
+    assert store[f"sessions/{SID}/constraints.json"] is before_constraints
+    assert store[f"sessions/{SID}/resources.json"] is before_resources
+
+
+# ── 快照留痕与一键回退 ─────────────────────────────────────────────────────
+
+
+def test_snapshot_saved_and_rollback_restores(client, store):
+    _install_session(store)
+    original_resources = store[f"sessions/{SID}/resources.json"]
+
+    # 详细修改:PAIR-CA 已预订团位 C → 3 并重新匹配。
+    edited = _legacy_resources_doc()
+    pair = next(p for p in edited["resources"]["flight_pair"] if p["id"] == "PAIR-CA")
+    pair["attrs"]["已预订团位"] = {"F": None, "C": 3, "Y": None}
+    resp = client.post(f"/session/{SID}/adjust/apply", data={
+        "scenario": "custom",
+        "resources_json": json.dumps(edited, ensure_ascii=False),
+        "max_ratio_pct": "80",
+    })
+    assert resp.status_code == 302
+    assert store[f"sessions/{SID}/resources.json"] != original_resources
+
+    index = store[f"sessions/{SID}/adjust_history/index.json"]
+    kinds = [v["kind"] for v in index["versions"]]
+    assert kinds == ["baseline", "manual"]
+    assert index["versions"][0]["time"]
+    assert index["versions"][1]["changes"]
+    assert any("PAIR-CA" in c for c in index["versions"][1]["changes"])
+
+    # 一键回退到基线:数据恢复,重跑回到原结果。
+    baseline_id = index["versions"][0]["id"]
+    resp = client.post(
+        f"/session/{SID}/adjust/rollback", data={"version_id": baseline_id}
+    )
+    assert resp.status_code == 302
+    restored = store[f"sessions/{SID}/resources.json"]
+    pair_restored = next(
+        p for p in restored["resources"]["flight_pair"] if p["id"] == "PAIR-CA"
+    )
+    assert pair_restored["attrs"].get("已预订团位") is None
+    result = store[f"sessions/{SID}/solve_result.json"]
+    assert result["num_assigned"] == 4
+    kinds_after = [v["kind"] for v in store[f"sessions/{SID}/adjust_history/index.json"]["versions"]]
+    assert kinds_after[-1] == "rollback"
+
+
+def test_custom_apply_rejects_invalid_seats(client, store):
+    _install_session(store)
+    edited = _legacy_resources_doc()
+    edited["resources"]["flight_pair"][0]["attrs"]["已预订团位"] = {"C": -2}
+    resp = client.post(f"/session/{SID}/adjust/apply", data={
+        "scenario": "custom",
+        "resources_json": json.dumps(edited, ensure_ascii=False),
+        "max_ratio_pct": "80",
+    })
+    assert resp.status_code == 302
+    assert f"sessions/{SID}/adjust_history/index.json" not in store
+
+
+# ── 结果页入口与调整页基线 ─────────────────────────────────────────────────
+
+
+def test_result_page_has_adjust_entry(client, store):
+    _install_session(store)
+    resp = client.get(f"/session/{SID}/result")
+    assert resp.status_code == 200
+    assert f"/session/{SID}/adjust".encode("utf-8") in resp.data
+    assert "在线调整".encode("utf-8") in resp.data
+
+
+def test_adjust_page_renders_baseline(client, store):
+    _install_session(store)
+    resp = client.get(f"/session/{SID}/adjust")
+    assert resp.status_code == 200
+    assert "当前基线".encode("utf-8") in resp.data
+    assert "以重跑结果为准".encode("utf-8") in resp.data
+    assert "whatifProgress".encode("utf-8") in resp.data
+
+
+def test_dismiss_records_state(client, store):
+    _install_session(store)
+    resp = client.post(f"/session/{SID}/adjust/dismiss", data={"scenario": "topup"})
+    assert resp.status_code == 200
+    assert store[f"sessions/{SID}/adjust_state.json"]["dismissed"] == ["topup"]
+    resp = client.get(f"/session/{SID}/adjust")
+    assert "已忽略".encode("utf-8") in resp.data
