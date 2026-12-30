@@ -145,6 +145,11 @@ tbody tr:hover { background: #f8fafc; }
   <p style="font-size:0.82rem;color:#64748b;margin-bottom:10px">
     以下人员在当前规则与机位下未能分配到航班，请人工跟进安排；明细同步写入 solution.csv（求解状态=未分配）。
   </p>
+  {% if can_decide %}
+  <div style="margin-bottom:12px">
+    <a href="/session/{{ sid }}/adjust" class="btn btn-primary">在线调整，争取多分配（what-if 试算 + 一键重跑）</a>
+  </div>
+  {% endif %}
   <div class="table-wrap">
     <table>
       <thead>

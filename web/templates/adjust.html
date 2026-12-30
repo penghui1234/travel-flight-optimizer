@@ -1,0 +1,311 @@
+{% extends "base.html" %}
+{% block extra_style %}
+.baseline-bar { position: sticky; top: 0; z-index: 30; display: flex; gap: 18px; align-items: center;
+                background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px;
+                padding: 12px 20px; margin-bottom: 16px; font-size: 0.9rem; }
+.baseline-bar .num { font-size: 1.25rem; font-weight: 700; color: #1d4ed8; }
+.sc-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; }
+.sc-card.dismissed { opacity: 0.55; }
+.sc-title { font-size: 0.98rem; font-weight: 700; }
+.sc-summary { font-size: 0.82rem; color: #64748b; margin: 4px 0 8px; }
+.sc-pct { width: 64px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 0.84rem; }
+.sc-body { font-size: 0.86rem; margin: 8px 0; }
+.sc-est { display: flex; gap: 16px; align-items: baseline; margin: 8px 0; flex-wrap: wrap; }
+.sc-delta { font-size: 1.2rem; font-weight: 700; }
+.sc-delta.up { color: #16a34a; }
+.sc-delta.flat { color: #64748b; }
+.sc-delta.down { color: #dc2626; }
+.sc-changes { margin: 6px 0 0 18px; padding: 0; font-size: 0.8rem; color: #475569; }
+.sc-actions { display: flex; gap: 10px; margin-top: 10px; }
+.whatif-progress { font-size: 0.82rem; color: #2563eb; margin-bottom: 10px; }
+.hist-row { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; font-size: 0.84rem; }
+.hist-row .hist-meta { color: #64748b; font-size: 0.78rem; }
+.hist-row ul { margin: 6px 0 0 18px; padding: 0; font-size: 0.78rem; color: #475569; }
+.badge-dismiss { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.74rem;
+                 background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+.manual-bar { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px;
+              padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
+.manual-bar label { display: block; font-size: 0.76rem; color: #475569; margin-bottom: 3px; }
+.manual-bar input { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 0.84rem; width: 80px; }
+{% endblock %}
+{% block content %}
+<div class="baseline-bar">
+  <span>当前基线</span>
+  <span><span class="num">{{ baseline.assigned }}</span> 已分</span>
+  <span><span class="num" style="color:#b91c1c">{{ baseline.unassigned }}</span> 未分</span>
+  <span style="font-size:0.76rem;color:#64748b">试算与重跑使用同一求解器同一路径;<b>预计数仅供参考,以重跑结果为准</b></span>
+</div>
+
+<div class="card">
+  <h2>调整建议</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:14px">
+    后台用真实求解器对每个 what-if 场景试算(只试算,不改任务数据);确认「应用并重跑」后才写入任务数据并直接触发重新求解。
+  </p>
+  {% if not can_rerun %}
+  <div style="border:1px solid #fdba74;background:#fff7ed;border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:0.84rem;color:#9a3412">
+    当前任务不在待决策状态(可能正在求解或已结束),建议卡可试算但暂不能应用重跑。
+  </div>
+  {% endif %}
+  <div class="whatif-progress" id="whatifProgress">正在逐个场景试算…</div>
+  <div id="scenarioCards">
+    {% for s in scenarios %}
+    <div class="sc-card{% if s.key in dismissed %} dismissed{% endif %}" data-scenario="{{ s.key }}">
+      <div class="sc-title">{{ s.title }}{% if s.key in dismissed %} <span class="badge-dismiss">已忽略</span>{% endif %}</div>
+      <div class="sc-summary">{{ s.summary }}</div>
+      {% if s.editable_pct %}
+      <div style="font-size:0.82rem;margin-bottom:6px">
+        补录比例 <input type="number" class="sc-pct" value="{{ topup_pct_default }}" min="1" max="100"
+                        onchange="rerunScenario('{{ s.key }}')"> %(占总承运)
+      </div>
+      {% endif %}
+      <div class="sc-body">{% if s.key in dismissed %}已忽略,不再提示;可在下方详细修改区手动调整。{% else %}等待试算…{% endif %}</div>
+      {% if s.key not in dismissed %}
+      <div class="sc-actions" style="display:none">
+        <button type="button" class="btn btn-success" onclick="applyScenario('{{ s.key }}')">应用并重跑</button>
+        <button type="button" class="btn btn-ghost" onclick="dismissScenario('{{ s.key }}')">忽略</button>
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>详细修改</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:14px">
+    直接改机位与全局参数;「重新匹配」先显示将修改的参数明细与预计效果,确认后写入并触发重跑。
+  </p>
+  <div class="manual-bar">
+    <div>
+      <label>客座率上限({{ ratio_min }}-{{ ratio_max }}%)</label>
+      <input type="number" id="manualRatioPct" value="{{ ratio_pct }}" min="{{ ratio_min }}" max="{{ ratio_max }}">
+    </div>
+    <span style="font-size:0.76rem;color:#94a3b8">写入「座位比例」规则;任务缺该规则时自动注入</span>
+  </div>
+  <div id="seatEditor"></div>
+  <div style="display:flex;gap:10px;margin-top:14px">
+    <button type="button" class="btn btn-primary" onclick="rerunManual()">重新匹配</button>
+    <a href="/session/{{ sid }}/result" class="btn btn-ghost">返回结果页</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>调整历史</h2>
+  {% for v in history %}
+  <div class="hist-row">
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
+      <b>{{ v.summary }}</b>
+      <span class="hist-meta">{{ (v.time or '')[:19].replace('T',' ') }}{% if v.actor %} · {{ v.actor }}{% endif %}</span>
+      {% if can_rerun %}
+      <form method="post" action="/session/{{ sid }}/adjust/rollback" id="rbForm{{ loop.index }}" style="margin-left:auto">
+        <input type="hidden" name="version_id" value="{{ v.id }}">
+        <button type="button" class="btn btn-ghost" style="padding:3px 12px;font-size:0.78rem"
+                onclick="confirmRollback({{ loop.index }}, '{{ v.summary }}')">回退到此版</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if v.changes %}
+    <ul>{% for c in v.changes %}<li>{{ c }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+  {% else %}
+  <p style="font-size:0.84rem;color:#94a3b8">暂无调整记录;首次应用或回退前会自动留存「调整前基线」快照。</p>
+  {% endfor %}
+</div>
+
+<form id="applyForm" method="post" action="/session/{{ sid }}/adjust/apply" style="display:none">
+  <input type="hidden" name="scenario" id="applyScenario">
+  <input type="hidden" name="pct" id="applyPct">
+</form>
+<form id="manualForm" method="post" action="/session/{{ sid }}/adjust/apply" style="display:none">
+  <input type="hidden" name="scenario" value="custom">
+  <input type="hidden" name="resources_json" id="manualResourcesJson">
+  <input type="hidden" name="max_ratio_pct" id="manualMaxRatio">
+</form>
+
+<script id="origResources" type="application/json">{{ resources_obj | tojson }}</script>
+<script id="itineraryPorts" type="application/json">{{ itinerary_view.ports | tojson }}</script>
+
+<script>
+const BASE_ASSIGNED = {{ baseline.assigned }};
+const CAN_RERUN = {{ 'true' if can_rerun else 'false' }};
+const SID = {{ sid | tojson }};
+const _estimates = {};
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+  });
+}
+
+function renderEstimate(card, data) {
+  const body = card.querySelector('.sc-body');
+  const delta = data.delta_assigned;
+  const cls = delta > 0 ? 'up' : (delta < 0 ? 'down' : 'flat');
+  const sign = delta > 0 ? '+' + delta : String(delta);
+  let html = '<div class="sc-est"><span class="sc-delta ' + cls + '">预计多分 ' + sign + ' 人</span>' +
+    '<span style="font-size:0.82rem;color:#64748b">预计已分 ' + data.estimated.num_assigned +
+    ' / 未分 ' + data.estimated.num_unassigned +
+    '(相对基线 ' + data.baseline_assigned + ')</span></div>';
+  if (data.estimated.status === 'INFEASIBLE') {
+    html += '<div style="color:#b91c1c;font-size:0.8rem">试算结果不可行:' + esc(data.estimated.message || '') + '</div>';
+  }
+  if (data.changes && data.changes.length) {
+    html += '<ul class="sc-changes">' + data.changes.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('') + '</ul>';
+  } else {
+    html += '<div style="font-size:0.78rem;color:#94a3b8">该场景在当前数据下没有需要修改的参数。</div>';
+  }
+  body.innerHTML = html;
+  const actions = card.querySelector('.sc-actions');
+  if (actions) actions.style.display = 'flex';
+}
+
+async function runScenario(card) {
+  const key = card.getAttribute('data-scenario');
+  const fd = new FormData();
+  fd.append('scenario', key);
+  const pctInput = card.querySelector('.sc-pct');
+  if (pctInput) fd.append('pct', pctInput.value || '80');
+  card.querySelector('.sc-body').textContent = '试算中…';
+  try {
+    const resp = await fetch('/session/' + SID + '/adjust/whatif', {method: 'POST', body: fd});
+    const data = await resp.json();
+    if (data.error) {
+      card.querySelector('.sc-body').innerHTML = '<span style="color:#b91c1c">' + esc(data.error) + '</span>';
+      return;
+    }
+    _estimates[key] = data;
+    renderEstimate(card, data);
+  } catch (e) {
+    card.querySelector('.sc-body').innerHTML = '<span style="color:#b91c1c">试算请求失败:' + esc(e) + '</span>';
+  }
+}
+
+async function runAllScenarios() {
+  const cards = [...document.querySelectorAll('.sc-card:not(.dismissed)')];
+  const progress = document.getElementById('whatifProgress');
+  for (let i = 0; i < cards.length; i++) {
+    progress.textContent = '正在逐个场景试算…(' + (i + 1) + '/' + cards.length + ')';
+    await runScenario(cards[i]);
+  }
+  progress.textContent = '试算完成;预计数由同一求解器得出,以重跑结果为准。';
+}
+
+function rerunScenario(key) {
+  const card = document.querySelector('.sc-card[data-scenario="' + key + '"]');
+  if (card) runScenario(card);
+}
+
+function applyScenario(key) {
+  const data = _estimates[key];
+  if (!CAN_RERUN) {
+    openModal('<div class="modal-title">暂不能重跑</div><div class="modal-body">当前任务不在待决策状态,无法应用重跑。</div>' +
+      '<div class="modal-btns"><button type="button" class="btn btn-primary" onclick="closeModal()">知道了</button></div>');
+    return;
+  }
+  const card = document.querySelector('.sc-card[data-scenario="' + key + '"]');
+  const pctInput = card.querySelector('.sc-pct');
+  const changes = (data && data.changes && data.changes.length ? data.changes : ['(无参数变化)']);
+  const est = data ? ('预计多分 ' + (data.delta_assigned > 0 ? '+' + data.delta_assigned : data.delta_assigned) +
+    ' 人(预计已分 ' + data.estimated.num_assigned + ' / 未分 ' + data.estimated.num_unassigned + ',以重跑结果为准)') : '';
+  uiConfirm({
+    title: '应用调整并重跑',
+    okLabel: '确认应用并重跑',
+    message: '将修改以下参数:\n' + changes.join('\n') + '\n\n' + est + '\n\n确认后写入任务数据并直接触发重新求解。',
+    onOk: function () {
+      document.getElementById('applyScenario').value = key;
+      document.getElementById('applyPct').value = pctInput ? (pctInput.value || '80') : '';
+      document.getElementById('applyForm').submit();
+    }
+  });
+}
+
+async function dismissScenario(key) {
+  const fd = new FormData();
+  fd.append('scenario', key);
+  try {
+    await fetch('/session/' + SID + '/adjust/dismiss', {method: 'POST', body: fd});
+  } catch (e) { /* 忽略状态落盘失败不阻断页面标记 */ }
+  const card = document.querySelector('.sc-card[data-scenario="' + key + '"]');
+  card.classList.add('dismissed');
+  card.querySelector('.sc-body').textContent = '已忽略,不再提示;可在下方详细修改区手动调整。';
+  const actions = card.querySelector('.sc-actions');
+  if (actions) actions.style.display = 'none';
+}
+
+function buildResourcesDoc(seats) {
+  const data = JSON.parse(document.getElementById('origResources').textContent);
+  ((data.resources && data.resources.flight_pair) || []).forEach(function (p) {
+    const s = seats[p.id];
+    if (!s) return;
+    p.attrs = p.attrs || {};
+    p.attrs['已预订团位'] = s.reserved;
+    p.attrs['计划追加机位'] = s.extra;
+    p.attrs['备注'] = s.remark || null;
+    p.attrs['备注剩余公务舱'] = s.remarkRemaining;
+  });
+  return data;
+}
+
+async function rerunManual() {
+  if (!CAN_RERUN) {
+    openModal('<div class="modal-title">暂不能重跑</div><div class="modal-body">当前任务不在待决策状态,无法重新匹配。</div>' +
+      '<div class="modal-btns"><button type="button" class="btn btn-primary" onclick="closeModal()">知道了</button></div>');
+    return;
+  }
+  const seats = SeatEditor.collect();
+  if (!seats) return;
+  const ratioPct = document.getElementById('manualRatioPct').value || '{{ ratio_pct }}';
+  const resourcesDoc = buildResourcesDoc(seats);
+  const fd = new FormData();
+  fd.append('scenario', 'custom');
+  fd.append('resources_json', JSON.stringify(resourcesDoc));
+  fd.append('max_ratio_pct', ratioPct);
+  openModal('<div class="modal-title">重新匹配</div><div class="modal-body">正在试算预计效果…</div>');
+  let data;
+  try {
+    const resp = await fetch('/session/' + SID + '/adjust/whatif', {method: 'POST', body: fd});
+    data = await resp.json();
+  } catch (e) {
+    data = {error: '试算请求失败:' + e};
+  }
+  if (data.error) {
+    openModal('<div class="modal-title">无法重新匹配</div><div class="modal-body">' + esc(data.error) + '</div>' +
+      '<div class="modal-btns"><button type="button" class="btn btn-primary" onclick="closeModal()">返回修改</button></div>');
+    return;
+  }
+  const changes = (data.changes && data.changes.length ? data.changes : ['(无参数变化)']);
+  const est = '预计多分 ' + (data.delta_assigned > 0 ? '+' + data.delta_assigned : data.delta_assigned) +
+    ' 人(预计已分 ' + data.estimated.num_assigned + ' / 未分 ' + data.estimated.num_unassigned + ',以重跑结果为准)';
+  uiConfirm({
+    title: '重新匹配',
+    okLabel: '确认并重新匹配',
+    message: '将修改以下参数:\n' + changes.join('\n') + '\n\n' + est + '\n\n确认后写入任务数据并直接触发重新求解。',
+    onOk: function () {
+      document.getElementById('manualResourcesJson').value = JSON.stringify(resourcesDoc);
+      document.getElementById('manualMaxRatio').value = ratioPct;
+      document.getElementById('manualForm').submit();
+    }
+  });
+}
+
+function confirmRollback(index, summary) {
+  uiConfirm({
+    title: '回退到此版',
+    okLabel: '确认回退并重跑',
+    danger: true,
+    message: '将恢复该版本(' + summary + ')的规则与机位数据,并触发重新求解。\n当前数据会作为新版本留存,可再次回退。',
+    onOk: function () {
+      document.getElementById('rbForm' + index).submit();
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+  SeatEditor.init(document.getElementById('seatEditor'),
+                  JSON.parse(document.getElementById('itineraryPorts').textContent));
+  runAllScenarios();
+});
+</script>
+{% include "_seat_editor.html" %}
+{% endblock %}

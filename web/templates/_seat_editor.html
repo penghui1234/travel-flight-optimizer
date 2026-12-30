@@ -1,0 +1,185 @@
+{# 机位方案表格编辑器(2026-12-30 拍板-效果2):每方案逐航段,F/C/Y 各「已预订团位/计划追加」
+   格子 + 备注格,非负整数校验,支持按航司/口岸/方案组批量填。
+   使用方式:容器 <div id="..."></div> + SeatEditor.init(container, itineraryPorts),
+   提交时 SeatEditor.collect() 返回 {pairId: {reserved, extra, remark}} 或 null(校验失败)。 #}
+<style>
+.seat-batch { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end;
+              padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0;
+              border-radius: 8px; margin-bottom: 14px; }
+.seat-batch label { display: block; font-size: 0.76rem; color: #475569; margin-bottom: 3px; }
+.seat-batch input, .seat-batch select { padding: 6px 8px; border: 1px solid #cbd5e1;
+              border-radius: 5px; font-size: 0.84rem; }
+.seat-batch .seat-batch-apply { padding: 7px 16px; }
+.seat-plan { border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 12px; }
+.seat-plan-head { padding: 10px 14px; background: #f1f5f9; font-size: 0.86rem;
+                  display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.seat-plan-head b { font-size: 0.92rem; }
+.seat-plan-legs { padding: 6px 14px; font-size: 0.78rem; color: #64748b; border-bottom: 1px solid #f1f5f9; }
+.seat-grid { padding: 10px 14px; overflow-x: auto; }
+.seat-grid table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+.seat-grid th { background: #f8fafc; padding: 7px 10px; border-bottom: 2px solid #e2e8f0;
+                text-align: left; font-weight: 600; white-space: nowrap; }
+.seat-grid td { padding: 6px 10px; border-bottom: 1px solid #f1f5f9; }
+.seat-grid input[type="text"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px;
+                font-size: 0.84rem; width: 96px; }
+.seat-grid input.seat-remark { width: 100%; min-width: 240px; }
+.seat-grid input.seat-invalid { border-color: #dc2626; background: #fef2f2; }
+.seat-cabin { font-weight: 700; color: #334155; }
+</style>
+<script>
+/* 机位方案表格编辑器:init 渲染,collect 校验并收集(空白 = null,只收非负整数)。 */
+const SeatEditor = (function () {
+  let _container = null;
+  let _ports = [];
+
+  const CABINS = [['F', '头等舱'], ['C', '公务舱'], ['Y', '经济舱']];
+
+  function _esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+    });
+  }
+
+  function _legText(leg) {
+    return [leg.flight_no, leg.date, leg.origin + '→' + leg.destination,
+            (leg.dep || '') + '-' + (leg.arr || '')].filter(Boolean).join(' ');
+  }
+
+  function _planCard(plan) {
+    const reserved = plan.reserved || {};
+    const extra = plan.extra || {};
+    const legs = (plan.outbound || []).concat(plan.return || []);
+    let rows = '';
+    CABINS.forEach(function (cb) {
+      const cabin = cb[0];
+      rows += '<tr><td class="seat-cabin">' + cb[1] + ' (' + cabin + ')</td>' +
+        '<td><input type="text" inputmode="numeric" data-seat-pair="' + _esc(plan.pair_id) +
+        '" data-cabin="' + cabin + '" data-field="reserved" value="' +
+        (reserved[cabin] == null ? '' : _esc(reserved[cabin])) + '"></td>' +
+        '<td><input type="text" inputmode="numeric" data-seat-pair="' + _esc(plan.pair_id) +
+        '" data-cabin="' + cabin + '" data-field="extra" value="' +
+        (extra[cabin] == null ? '' : _esc(extra[cabin])) + '"></td></tr>';
+    });
+    const legsHtml = legs.length
+      ? '<div class="seat-plan-legs">航段:' + legs.map(_legText).map(_esc).join(' 丨 ') + '</div>'
+      : '';
+    return '<div class="seat-plan" data-plan-port="' + _esc(plan.port) +
+      '" data-plan-index="' + _esc(plan.index) + '" data-plan-airlines="' + _esc(plan.airlines || '') + '">' +
+      '<div class="seat-plan-head"><b>' + _esc(plan.port) + ' 方案 ' + _esc(plan.index) + '</b>' +
+      '<span>' + _esc(plan.airlines || '') + '</span>' +
+      '<span style="color:#94a3b8;font-size:0.74rem">' + _esc(plan.pair_id) + '</span></div>' +
+      legsHtml +
+      '<div class="seat-grid"><table><thead><tr><th style="width:110px">舱位</th>' +
+      '<th>已预订团位</th><th>计划追加机位</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<table style="margin-top:6px"><tbody><tr><td style="width:110px;border-bottom:none" class="seat-cabin">备注</td>' +
+      '<td style="border-bottom:none"><input type="text" class="seat-remark" data-remark-pair="' +
+      _esc(plan.pair_id) + '" value="' + _esc(plan.remark || '') + '" ' +
+      'placeholder="如:该航班剩余3个公务舱(留空表示无备注)"></td></tr></tbody></table></div></div>';
+  }
+
+  function _renderBatchBar() {
+    const ports = [];
+    _ports.forEach(function (p) { if (ports.indexOf(p.port) < 0) ports.push(p.port); });
+    const indexes = [];
+    _ports.forEach(function (p) {
+      (p.plans || []).forEach(function (pl) {
+        if (indexes.indexOf(pl.index) < 0) indexes.push(pl.index);
+      });
+    });
+    return '<div class="seat-batch">' +
+      '<div><label>航司(名称包含)</label><input type="text" id="seatBatchAirline" placeholder="如:阿联酋"></div>' +
+      '<div><label>口岸</label><select id="seatBatchPort"><option value="">全部</option>' +
+      ports.map(function (p) { return '<option>' + _esc(p) + '</option>'; }).join('') + '</select></div>' +
+      '<div><label>方案</label><select id="seatBatchIndex"><option value="">全部</option>' +
+      indexes.map(function (i) { return '<option value="' + _esc(i) + '">方案 ' + _esc(i) + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div><label>舱位</label><select id="seatBatchCabin">' +
+      CABINS.map(function (cb) { return '<option value="' + cb[0] + '">' + cb[1] + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div><label>字段</label><select id="seatBatchField">' +
+      '<option value="reserved">已预订团位</option><option value="extra">计划追加机位</option></select></div>' +
+      '<div><label>填为</label><input type="text" inputmode="numeric" id="seatBatchValue" style="width:70px" placeholder="N"></div>' +
+      '<button type="button" class="btn btn-primary seat-batch-apply" onclick="SeatEditor.batchFill()">批量填</button>' +
+      '</div>';
+  }
+
+  function init(container, ports) {
+    _container = container;
+    _ports = ports || [];
+    let html = _renderBatchBar();
+    let count = 0;
+    _ports.forEach(function (port) {
+      (port.plans || []).forEach(function (plan) { html += _planCard(plan); count++; });
+    });
+    if (!count) {
+      html += '<p style="color:#94a3b8;font-size:0.84rem">本任务没有可编辑机位的方案数据(旧格式任务请在下方高级 JSON 中编辑)。</p>';
+    }
+    _container.innerHTML = html;
+  }
+
+  function batchFill() {
+    const airline = document.getElementById('seatBatchAirline').value.trim();
+    const port = document.getElementById('seatBatchPort').value;
+    const index = document.getElementById('seatBatchIndex').value;
+    const cabin = document.getElementById('seatBatchCabin').value;
+    const field = document.getElementById('seatBatchField').value;
+    const raw = document.getElementById('seatBatchValue').value.trim();
+    if (!/^\d+$/.test(raw)) { toast('批量填的数值必须是非负整数'); return; }
+    let matched = 0;
+    _container.querySelectorAll('.seat-plan').forEach(function (card) {
+      if (port && card.getAttribute('data-plan-port') !== port) return;
+      if (index && card.getAttribute('data-plan-index') !== index) return;
+      if (airline && (card.getAttribute('data-plan-airlines') || '').indexOf(airline) < 0) return;
+      const input = card.querySelector('input[data-cabin="' + cabin + '"][data-field="' + field + '"]');
+      if (input) { input.value = raw; input.classList.remove('seat-invalid'); matched++; }
+    });
+    toast(matched ? ('已批量填 ' + matched + ' 个方案') : '没有符合条件的方案');
+  }
+
+  /* 备注原文与 pipeline/effective.py 同口径解析:剩余 N 个公务舱 → N;已没有公务舱 → 0。 */
+  function _parseRemarkRemaining(text) {
+    let m = /剩余\s*(\d+)\s*个\s*公务舱/.exec(text);
+    if (m) return parseInt(m[1], 10);
+    if (/(?:已(?:经)?)?(?:没有|无)\s*公务舱/.test(text) && !/\d/.test(text)) return 0;
+    return null;
+  }
+
+  function collect() {
+    if (!_container) return {};
+    const result = {};
+    let bad = null;
+    _container.querySelectorAll('input[data-seat-pair]').forEach(function (input) {
+      const pid = input.getAttribute('data-seat-pair');
+      const cabin = input.getAttribute('data-cabin');
+      const field = input.getAttribute('data-field');
+      const raw = input.value.trim();
+      let value = null;
+      if (raw !== '') {
+        if (!/^\d+$/.test(raw)) { bad = bad || input; value = null; }
+        else value = parseInt(raw, 10);
+      }
+      input.classList.toggle('seat-invalid', bad === input);
+      result[pid] = result[pid] || {reserved: {F: null, C: null, Y: null},
+                                    extra: {F: null, C: null, Y: null}, remark: ''};
+      result[pid][field][cabin] = value;
+    });
+    if (bad) {
+      bad.focus();
+      toast('机位格子只收非负整数(留空表示空白),请修正红色格子');
+      return null;
+    }
+    _container.querySelectorAll('input[data-remark-pair]').forEach(function (input) {
+      const pid = input.getAttribute('data-remark-pair');
+      if (!result[pid]) {
+        result[pid] = {reserved: {F: null, C: null, Y: null},
+                       extra: {F: null, C: null, Y: null}, remark: ''};
+      }
+      result[pid].remark = input.value;
+      result[pid].remarkRemaining = _parseRemarkRemaining(input.value);
+    });
+    return result;
+  }
+
+  return {init: init, collect: collect, batchFill: batchFill};
+})();
+</script>
