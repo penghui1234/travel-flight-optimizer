@@ -863,12 +863,20 @@ def session_status(sid):
     step = _derive_step(sid, meta)
     failure = _get_failure_info(sid, meta)
 
+    # 机位看板入口:新格式任务且已求解(与看板页准入口径一致,
+    # 与是否有未分配人员无关)
+    board_available = False
+    if step in ("done", "finished"):
+        board_available = bool(_load_s3_json(f"sessions/{sid}/solve_result.json")) \
+            and _is_itinerary_resources(_load_itinerary_resources(sid))
+
     return render_template("session.html",
                            meta=meta,
                            exec_status=exec_status,
                            step=step,
                            sid=sid,
                            failure=failure,
+                           board_available=board_available,
                            active_page="task")
 
 
@@ -1678,12 +1686,9 @@ def result(sid):
     itinerary_view = _itinerary_resource_view(
         _load_itinerary_resources(sid), preflight
     )
-    # 候选生死矩阵:INFEASIBLE 无占用产物,不计算(模板只渲染不可行诊断卡)
-    matrix = None
-    if solve_result.get("status") != "INFEASIBLE":
-        matrix = _result_matrix(sid)
+    # 候选生死矩阵已搬至独立机位看板页(/session/<sid>/matrix),
+    # 结果页只放入口卡(is_new_format 控制),不再内嵌大图。
     return render_template("result.html", sid=sid, result=solve_result,
-                           matrix=matrix,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
                            unassigned_rows=unassigned_rows,
@@ -1698,6 +1703,32 @@ def result(sid):
                            preflight=preflight,
                            itinerary_view=itinerary_view,
                            is_new_format=bool(preflight) or itinerary_view["is_itinerary"],
+                           active_page="task")
+
+
+@app.route("/session/<sid>/matrix")
+def matrix_board(sid):
+    """机位看板:独立页承载候选生死矩阵(与结果页同源 _result_matrix)。
+
+    准入:新格式任务且已求解(与是否有未分配人员无关);旧格式/未求解
+    闪回任务页。数据实时读任务最新 resources/result,重跑后图自动更新。
+    「调整机位」复用结果页决策回路(loop),落地资源确认页改机位数字,
+    确认后按既有顺序(先资源后规则)触发新一轮求解。
+    """
+    solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
+    if not solve_result:
+        flash("航班分配尚未完成", "error")
+        return redirect(url_for("session_status", sid=sid))
+    if not _is_itinerary_resources(_load_itinerary_resources(sid)):
+        flash("机位看板仅支持新格式任务", "error")
+        return redirect(url_for("session_status", sid=sid))
+    # INFEASIBLE 无占用产物,矩阵按占位渲染
+    matrix = None
+    if solve_result.get("status") != "INFEASIBLE":
+        matrix = _result_matrix(sid)
+    can_decide = _load_s3_json(f"sessions/{sid}/review_decision.json") is not None
+    return render_template("matrix.html", sid=sid, result=solve_result,
+                           matrix=matrix, can_decide=can_decide,
                            active_page="task")
 
 
@@ -1743,6 +1774,10 @@ def decide(sid):
         flash("任务已完成", "success")
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
+    # 机位看板「调整机位」:同一决策回路,落地页指定为资源确认页
+    # (审核顺序不变:先资源后规则;资源页在状态机写入等待文件后即可打开)。
+    if action == "loop" and request.form.get("next") == "resources":
+        return redirect(url_for("review_resources", sid=sid))
     return redirect(url_for("session_status", sid=sid))
 
 

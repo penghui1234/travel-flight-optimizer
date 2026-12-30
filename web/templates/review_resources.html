@@ -172,23 +172,54 @@ tbody tr:hover { background: #f8fafc; }
     </div>
   </div>
 
-  <!-- Tab 2: 航班对 -->
+  <!-- Tab 2: 航班对(机位数字可直接编辑;看板「调整机位」落点) -->
   <div class="tab-content" id="tab-2">
+    <p style="font-size:0.8rem;color:#64748b;margin-bottom:8px">
+      每行即看板中的一个方案（口岸-方案序号）；机位数字可直接修改，空白=该舱位不可用，只收非负整数，确认提交时由服务端再次校验。
+    </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>ID</th>
+            <th>口岸</th>
+            <th style="width:52px">方案</th>
             <th>去程航班</th>
             <th>回程航班</th>
+            <th>已预订团位 F/C/Y</th>
+            <th>计划追加机位 F/C/Y</th>
+            <th>备注剩余公务舱</th>
           </tr>
         </thead>
         <tbody>
           {% for fp in r.flight_pair %}
+          {% set fa = fp.get('attrs', {}) %}
+          {% set resv = fa.get('已预订团位') or {} %}
+          {% set extra = fa.get('计划追加机位') or {} %}
           <tr>
             <td><strong>{{ fp.id }}</strong></td>
-            <td>{{ fp.get('attrs', {}).get('outbound', fp.get('outbound', '')) }}</td>
-            <td>{{ fp.get('attrs', {}).get('return', fp.get('return', '')) }}</td>
+            <td>{{ fa.get('口岸', '') }}</td>
+            <td>{{ fa.get('方案序号', '') }}</td>
+            <td>{{ fa.get('outbound', fp.get('outbound', '')) }}</td>
+            <td>{{ fa.get('return', fp.get('return', '')) }}</td>
+            {% for field, src in [('已预订团位', resv), ('计划追加机位', extra)] %}
+            <td style="white-space:nowrap">
+              {% for cabin in ['F', 'C', 'Y'] %}
+              <label style="font-size:0.72rem;color:#64748b;margin-right:6px">{{ cabin }}
+                <input type="text" inputmode="numeric" class="seat-edit"
+                       data-pid="{{ fp.id }}" data-field="{{ field }}" data-cabin="{{ cabin }}"
+                       value="{{ src.get(cabin) if src.get(cabin) is not none else '' }}"
+                       style="width:44px;padding:3px 5px;border:1px solid #cbd5e1;border-radius:4px;font-size:0.8rem">
+              </label>
+              {% endfor %}
+            </td>
+            {% endfor %}
+            <td>
+              <input type="text" inputmode="numeric" class="seat-edit"
+                     data-pid="{{ fp.id }}" data-field="备注剩余公务舱" data-cabin=""
+                     value="{{ fa.get('备注剩余公务舱') if fa.get('备注剩余公务舱') is not none else '' }}"
+                     style="width:56px;padding:3px 5px;border:1px solid #cbd5e1;border-radius:4px;font-size:0.8rem">
+            </td>
           </tr>
           {% endfor %}
         </tbody>
@@ -463,6 +494,41 @@ function applyEditsBeforeSubmit() {
     if (e) { p.attrs = p.attrs || {}; Object.assign(p.attrs, e); }
     return p;
   }).concat(_added.person);
+  // 机位编辑：按 方案/字段/舱位 收集输入（空白=不可用，写 null），
+  // 非法输入客户端拦截；服务端 _validate_pair_seat_values 再校验一道。
+  const seatEdits = {};
+  let seatBad = null;
+  document.querySelectorAll('.seat-edit').forEach(inp => {
+    const pid = inp.getAttribute('data-pid');
+    const field = inp.getAttribute('data-field');
+    const cabin = inp.getAttribute('data-cabin');
+    const raw = inp.value.trim();
+    if (raw !== '' && !/^\d+$/.test(raw)) {
+      seatBad = '方案 ' + pid + ' 的' + field + (cabin ? '(' + cabin + ' 舱)' : '') +
+                ' 必须是非负整数或空白，收到：' + raw;
+      return;
+    }
+    seatEdits[pid] = seatEdits[pid] || {};
+    if (cabin) {
+      seatEdits[pid][field] = seatEdits[pid][field] || {};
+      seatEdits[pid][field][cabin] = raw === '' ? null : parseInt(raw, 10);
+    } else {
+      seatEdits[pid][field] = raw === '' ? null : parseInt(raw, 10);
+    }
+  });
+  if (seatBad) { toast(seatBad); return false; }
+  (data.resources.flight_pair || []).forEach(fp => {
+    const se = seatEdits[String(fp.id)];
+    if (!se) return;
+    fp.attrs = fp.attrs || {};
+    ['已预订团位', '计划追加机位'].forEach(field => {
+      if (se[field]) fp.attrs[field] = Object.assign({}, fp.attrs[field] || {}, se[field]);
+    });
+    if ('备注剩余公务舱' in se) {
+      if (se['备注剩余公务舱'] === null) { delete fp.attrs['备注剩余公务舱']; }
+      else { fp.attrs['备注剩余公务舱'] = se['备注剩余公务舱']; }
+    }
+  });
   // 其余资源：直接追加新增
   ['flight','flight_pair','connection','airline'].forEach(t => {
     data.resources[t] = (data.resources[t] || []).concat(_added[t]);
