@@ -4,7 +4,7 @@
 覆盖:
 - 逐格分类:空白/EK 整案合并/备注=0/备注帽用尽/占满/活/活格受备注帽取小/共享段标记;
 - 与 pipeline.effective 有效机位计算逐格一致(同源,不重新实现);
-- 模板渲染:入口按钮、图例、口径一句话、EK 合并格、共享段去重说明、矩阵卡在未分配名单卡上方;
+- 模板渲染:图例、口径一句话、EK 合并格、共享段去重说明、矩阵卡在未分配名单卡上方、无调整页入口;
 - 容错:stats.csv 缺失/旧格式任务显示友好占位,不 500;
 - 客座率系数口径:无规则=1.0、缺参=0.8、禁用规则=1.0。
 """
@@ -415,10 +415,10 @@ def test_result_page_renders_matrix_card(client, monkeypatch):
     resp = client.get(f"/session/{SID}/result")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    # 卡片、入口按钮(与未分配名单卡同一跳转)、图例、口径一句话
+    # 卡片、图例、口径一句话;调整页下线后矩阵卡与未分配名单卡均无「在线调整」入口
     assert 'id="matrix-card"' in html
-    assert "在线调整，争取多分配" in html
-    assert f'href="/session/{SID}/adjust"' in html
+    assert "在线调整" not in html
+    assert f'href="/session/{SID}/adjust"' not in html
     assert "图例" in html
     assert "已预订团位+计划追加机位" in html
     assert "当前客座率上限 80%" in html

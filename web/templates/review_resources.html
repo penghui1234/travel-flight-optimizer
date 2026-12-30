@@ -64,12 +64,6 @@ tbody tr:hover { background: #f8fafc; }
     <button type="button" onclick="showTab(2)">去返程组合 ({{ r.flight_pair|length }})</button>
     <button type="button" onclick="showTab(3)">中转接驳 ({{ r.connection|length }})</button>
     <button type="button" onclick="showTab(4)">航空公司 ({{ r.airline|length }})</button>
-    <button type="button" onclick="showTab(5)">机位方案 ({{ r.flight_pair|length }})</button>
-  </div>
-
-  <!-- Tab 5: 机位方案(2026-12-30 拍板-效果2:每方案逐航段,F/C/Y 已预订/追加格子+备注格) -->
-  <div class="tab-content" id="tab-5">
-    <div id="seatEditor"></div>
   </div>
 
   <!-- Tab 0: 人员 -->
@@ -280,21 +274,8 @@ tbody tr:hover { background: #f8fafc; }
       请在上方表格中核对资源；人员可直接编辑出席意向和舱位，也可以删除或新增资源。
     </div>
 
-    <!-- 实际提交字段：默认由表格编辑构建，高级 JSON 编辑被改动时用文本框内容 -->
+    <!-- 实际提交字段：由表格编辑构建 -->
     <input type="hidden" name="resources_json" id="resourcesJsonField">
-
-    <!-- 折叠的高级 JSON 编辑(2026-12-30 拍板-效果2:保留整段 JSON 兜底编辑) -->
-    <details style="margin-top:16px;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px">
-      <summary style="cursor:pointer;font-size:0.85rem;color:#475569">高级 JSON 编辑（整段资源数据，改动后优先于上方表格）</summary>
-      <div style="margin-top:10px">
-        <textarea id="advJson" rows="12" style="width:100%;font-family:monospace;font-size:0.78rem;padding:8px;border:1px solid #cbd5e1;border-radius:6px"
-                  placeholder="点击「从当前表格生成」载入当前编辑结果,再手动微调"></textarea>
-        <div style="margin-top:8px;display:flex;gap:10px;align-items:center">
-          <button type="button" class="btn btn-ghost" onclick="fillAdvJson()">从当前表格生成</button>
-          <span style="font-size:0.76rem;color:#94a3b8">文本框内容一旦被手动修改,提交时以文本框为准</span>
-        </div>
-      </div>
-    </details>
 
     <div style="margin-top:20px;display:flex;gap:10px">
       <button class="btn btn-success" type="submit">确认并开始分配</button>
@@ -306,7 +287,6 @@ tbody tr:hover { background: #f8fafc; }
 <!-- 原始资源数据（供表格编辑构建提交 JSON）。
      用 tojson 安全嵌入 <script>，避免 Jinja 把引号转成 HTML 实体导致 JSON.parse 失败 -->
 <script id="origResources" type="application/json">{{ llm_resources | tojson }}</script>
-<script id="itineraryPorts" type="application/json">{{ itinerary_view.ports | tojson }}</script>
 
 <script>
 // Tab 切换
@@ -458,23 +438,14 @@ function confirmAdd() {
   closeAddForm();
 }
 
-// 高级 JSON:手动改动后以文本框为准提交
-let _advDirty = false;
-function fillAdvJson() {
-  const data = buildEditedResources();
-  if (!data) return;
-  document.getElementById('advJson').value = JSON.stringify(data, null, 2);
-  toast('已生成,可继续手动微调');
-}
-
-// 把表格的删行/编辑/新增/机位编辑应用到原始 resources,返回最终文档(校验失败返回 null)
-function buildEditedResources() {
+// 提交前：把表格的删行/编辑/新增应用到原始 resources，写入隐藏字段
+function applyEditsBeforeSubmit() {
   let data;
   try {
     data = JSON.parse(document.getElementById('origResources').textContent);
   } catch (e) {
     toast('原始资源数据解析失败：' + e);
-    return null;
+    return false;
   }
   data.resources = data.resources || {};
   const persons = data.resources.person || [];
@@ -496,36 +467,6 @@ function buildEditedResources() {
   ['flight','flight_pair','connection','airline'].forEach(t => {
     data.resources[t] = (data.resources[t] || []).concat(_added[t]);
   });
-  // 机位方案表格:已预订团位/计划追加/备注写回对应方案(含备注公务舱解析,与求解同口径)
-  const seats = SeatEditor.collect();
-  if (!seats) return null;
-  (data.resources.flight_pair || []).forEach(p => {
-    const s = seats[p.id];
-    if (!s) return;
-    p.attrs = p.attrs || {};
-    p.attrs['已预订团位'] = s.reserved;
-    p.attrs['计划追加机位'] = s.extra;
-    p.attrs['备注'] = s.remark || null;
-    p.attrs['备注剩余公务舱'] = s.remarkRemaining;
-  });
-  return data;
-}
-
-// 提交前：高级 JSON 被改动时以文本框为准;否则用表格构建结果
-function applyEditsBeforeSubmit() {
-  if (_advDirty) {
-    const raw = document.getElementById('advJson').value;
-    try {
-      JSON.parse(raw);
-    } catch (e) {
-      toast('高级 JSON 不是合法 JSON：' + e);
-      return false;
-    }
-    document.getElementById('resourcesJsonField').value = raw;
-    return true;
-  }
-  const data = buildEditedResources();
-  if (!data) return false;
   document.getElementById('resourcesJsonField').value = JSON.stringify(data);
   return true;
 }
@@ -606,10 +547,6 @@ document.addEventListener('DOMContentLoaded', function() {
   showTab(0);
   moveAddControlsAboveTables();
   initPersonPagination();
-  SeatEditor.init(document.getElementById('seatEditor'),
-                  JSON.parse(document.getElementById('itineraryPorts').textContent));
-  document.getElementById('advJson').addEventListener('input', function() { _advDirty = true; });
 });
 </script>
-{% include "_seat_editor.html" %}
 {% endblock %}
