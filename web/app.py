@@ -1432,6 +1432,209 @@ def _page_size_arg(name):
     return size if size in PAGE_SIZE_OPTIONS else PAGE_SIZE_DEFAULT
 
 
+# ── 结果页候选生死矩阵(方案 x F/C/Y 三舱) ──────────────────────────────────
+# 口径与求解器/调整页试算完全同源:有效机位复用 pipeline.effective 的计算
+# (已预订+追加、空白=不可用、共享段合并 min、备注帽只帽本方案),
+# 上限=floor(逐段机位 x 客座率系数),占用=stats.csv 逐航段已分配,
+# 方案用量=solution.csv 逐方案舱位已分人数。调整应用/回退 -> 重跑后
+# resources.json/stats.csv/solution.csv 全部换新,矩阵数据驱动自动跟着变。
+_MATRIX_CABINS = ("F", "C", "Y")
+_MATRIX_CABIN_NAMES = {"F": "头等舱", "C": "公务舱", "Y": "经济舱"}
+
+
+def _matrix_capacity_ratio(constraints_doc):
+    """与编译器同口径的客座率系数:启用的 capacity_ratio 规则 params.max_ratio
+    (规则缺参按编译器默认 0.8);无该规则 = 不设限 1.0。"""
+    for c in (constraints_doc or {}).get("constraints", []):
+        if c.get("type") != "capacity_ratio" or not c.get("enabled", True):
+            continue
+        ratio = (c.get("params") or {}).get("max_ratio", 0.8)
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+            return float(ratio)
+        return 0.8
+    return 1.0
+
+
+def _matrix_pair_all_blank(pair, leg_view):
+    """方案全部航段全部舱位有效机位均不可用(已预订+追加全空白)。"""
+    for leg_id in leg_view.pair_legs.get(pair.id, []):
+        phys = leg_view.by_id[leg_id]
+        for cabin in _MATRIX_CABINS:
+            cap = phys.capacities.get(cabin)
+            if cap is not None and cap > 0:
+                return False
+    return True
+
+
+def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used):
+    """逐格分类:空白 > 备注封死(备注=0/帽已用尽) > 占满 > 活(标剩余量)。
+
+    返回 {status, text, shared};shared 由调用方补(共享航班标记)。
+    """
+    legs = leg_view.pair_legs.get(pair.id, [])
+    if not legs:
+        return {"status": "blank", "text": "空白", "shared": None}
+    for leg_id in legs:
+        cap = leg_view.by_id[leg_id].capacities.get(cabin)
+        if cap is None or cap <= 0:
+            return {"status": "blank", "text": "空白", "shared": None}
+    remark_caps = []
+    for leg_id in legs:
+        cap = (leg_view.by_id[leg_id].usage_caps.get(cabin) or {}).get(pair.id)
+        if cap is not None:
+            remark_caps.append(cap)
+    if remark_caps:
+        eff_cap = min(remark_caps)
+        if eff_cap <= 0:
+            # 备注「已没有公务舱」=0
+            return {"status": "remark0", "text": "备注封死", "shared": None}
+        if pair_used >= eff_cap:
+            return {"status": "remark_full",
+                    "text": f"备注封死 {pair_used}/{eff_cap}", "shared": None}
+    worst_rem = None
+    binding = (0, 0)
+    for leg_id in legs:
+        cap = leg_view.by_id[leg_id].capacities.get(cabin)
+        limit = int(math.floor(cap * max_ratio))
+        used = leg_used.get(leg_id, {}).get(cabin, 0)
+        rem = limit - used
+        if worst_rem is None or rem < worst_rem:
+            worst_rem = rem
+            binding = (used, limit)
+    if worst_rem is not None and worst_rem <= 0:
+        used, limit = binding
+        return {"status": "full", "text": f"占满 {used}/{limit}", "shared": None}
+    remaining = worst_rem if worst_rem is not None else 0
+    if remark_caps:
+        remaining = min(remaining, min(remark_caps) - pair_used)
+    return {"status": "alive", "text": f"剩 {remaining}", "shared": None}
+
+
+def _result_matrix(sid):
+    """结果页候选生死矩阵;任务未求解/产物缺失/旧格式/异常时返回 None(占位)。
+
+    数据全部实时读当前任务文档:resources.json(调整后的最新机位)、
+    constraints.json(当前客座率上限)、stats.csv(当前占用)、
+    solution.csv(当前逐方案用量)、预检报告+确认(有效口径派生)。
+    """
+    docs = _adjust_session_docs(sid)
+    if not docs or not _is_itinerary_resources(docs["resources"]):
+        return None
+    if not isinstance(docs.get("preflight_report"), dict):
+        return None
+    try:
+        stats_obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/stats.csv")
+        stats_text = stats_obj["Body"].read().decode("utf-8-sig")
+    except Exception:
+        return None
+    try:
+        from pipeline.resources import load_resources
+        from pipeline.effective import (
+            build_effective_leg_view,
+            derive_effective_config,
+        )
+
+        # tempfile 目录仅承载 load_resources 的文件形参(与 _solve_docs_in_memory 同法)。
+        with tempfile.TemporaryDirectory(prefix="cyts-matrix-") as tmp:
+            rpath = Path(tmp) / "resources.json"
+            with open(rpath, "w", encoding="utf-8") as f:
+                json.dump(docs["resources"], f, ensure_ascii=False)
+            resources = load_resources(rpath)
+        report = docs["preflight_report"]
+        store = docs.get("confirmations") or new_confirmation_store(
+            str(report.get("file_version", ""))
+        )
+        effective_config = derive_effective_config(report, store)
+        leg_view = build_effective_leg_view(resources, effective_config)
+    except Exception:
+        return None
+    max_ratio = _matrix_capacity_ratio(docs["constraints"])
+    leg_used: dict = {}
+    for rec in csv.DictReader(io.StringIO(stats_text)):
+        leg_id = (rec.get("物理航段ID") or "").strip()
+        if not leg_id:
+            continue
+        cabin_used = {}
+        for cabin in _MATRIX_CABINS:
+            raw = (rec.get(f"{cabin}舱已分配") or "").strip()
+            cabin_used[cabin] = int(raw) if raw else 0
+        leg_used[leg_id] = cabin_used
+    pair_usage: dict = {}
+    try:
+        sol_obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/solution.csv")
+        sol_text = sol_obj["Body"].read().decode("utf-8-sig")
+        for rec in csv.DictReader(io.StringIO(sol_text)):
+            if _row_is_unassigned(rec):
+                continue
+            cabin = (rec.get("舱位") or "").strip()
+            if cabin not in _MATRIX_CABINS:
+                continue
+            pair_id = f"PAIR-{rec.get('口岸', '')}-{rec.get('方案序号', '')}"
+            usage = pair_usage.setdefault(pair_id, {})
+            usage[cabin] = usage.get(cabin, 0) + 1
+    except Exception:
+        pair_usage = {}
+    # 跨方案共享物理航段(被两个及以上方案引用,如北京-4/上海-5 的 AF1025)
+    ref_pairs: dict = {}
+    for pair in resources.flight_pairs:
+        for leg_id in leg_view.pair_legs.get(pair.id, []):
+            ref_pairs.setdefault(leg_id, set()).add(pair.id)
+    shared_legs = {lid: pids for lid, pids in ref_pairs.items() if len(pids) > 1}
+    rows = []
+    shared_marks: dict = {}
+    for pair in resources.flight_pairs:
+        attrs = pair.attrs if hasattr(pair, "attrs") else {}
+        airlines = attrs.get("航空公司") or ""
+        port = attrs.get("口岸") or ""
+        plan_index = attrs.get("方案序号", "")
+        name = f"{port}-{plan_index}" if port else pair.id
+        if _matrix_pair_all_blank(pair, leg_view):
+            label = "已预订+追加全空白 -> 整案不可用"
+            if "阿联酋" in airlines:
+                label = f"EK {label}"
+            rows.append({"pair_id": pair.id, "name": name, "airlines": airlines,
+                         "all_blank": True, "blank_label": label, "cells": None})
+            continue
+        cells = {}
+        for cabin in _MATRIX_CABINS:
+            cell = _matrix_classify_cell(
+                pair, cabin, leg_view, max_ratio, leg_used,
+                (pair_usage.get(pair.id) or {}).get(cabin, 0),
+            )
+            if cell["status"] != "blank":
+                for leg_id in leg_view.pair_legs.get(pair.id, []):
+                    if leg_id not in shared_legs:
+                        continue
+                    phys = leg_view.by_id[leg_id]
+                    if phys.capacities.get(cabin) is None:
+                        continue
+                    flight_no = phys.attrs.get("航班号") or leg_id
+                    cell["shared"] = flight_no
+                    mark = shared_marks.setdefault(
+                        leg_id, {"flight_no": flight_no,
+                                 "pairs": [], "cabins": set()})
+                    if name not in mark["pairs"]:
+                        mark["pairs"].append(name)
+                    mark["cabins"].add(cabin)
+                    break
+            cells[cabin] = cell
+        rows.append({"pair_id": pair.id, "name": name, "airlines": airlines,
+                     "all_blank": False, "cells": cells})
+    shared_notes = []
+    for mark in shared_marks.values():
+        cabins = "、".join(
+            _MATRIX_CABIN_NAMES[c] for c in _MATRIX_CABINS if c in mark["cabins"]
+        )
+        shared_notes.append({
+            "flight_no": mark["flight_no"],
+            "text": (f"{' 与 '.join(sorted(mark['pairs']))} 的{cabins}共用同一物理航班 "
+                     f"{mark['flight_no']}(共享航段):两格显示的是同一批机位与同一批人,"
+                     "横向相加人数时须去重。"),
+        })
+    return {"rows": rows, "ratio_pct": round(max_ratio * 100),
+            "shared_notes": shared_notes}
+
+
 @app.route("/session/<sid>/result")
 def result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
@@ -1482,7 +1685,12 @@ def result(sid):
     itinerary_view = _itinerary_resource_view(
         _load_itinerary_resources(sid), preflight
     )
+    # 候选生死矩阵:INFEASIBLE 无占用产物,不计算(模板只渲染不可行诊断卡)
+    matrix = None
+    if solve_result.get("status") != "INFEASIBLE":
+        matrix = _result_matrix(sid)
     return render_template("result.html", sid=sid, result=solve_result,
+                           matrix=matrix,
                            can_decide=can_decide, assignments=assignments,
                            total_persons=total_persons, followups=followups,
                            unassigned_rows=unassigned_rows,
