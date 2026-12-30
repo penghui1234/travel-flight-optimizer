@@ -500,3 +500,53 @@ def test_whatif_overrun_returns_json_504(client, store, monkeypatch):
     assert resp.status_code == 504
     assert resp.content_type.startswith("application/json")
     assert resp.get_json()["code"] == "whatif_timeout"
+
+
+# ── 阶段时限按阶段分配(2026-12-30):阶段1 给足保预计数,阶段2/3 压缩守墙钟 ────
+
+
+def _record_configure(monkeypatch):
+    """把 pipeline.solver._configure 换成记录器,返回各阶段实际收到的上限列表。"""
+    from pipeline import solver as solver_mod
+
+    seen = []
+    orig = solver_mod._configure
+
+    def _recorder(solver, limit):
+        seen.append(limit)
+        return orig(solver, limit)
+
+    monkeypatch.setattr(solver_mod, "_configure", _recorder)
+    return seen
+
+
+def test_whatif_stage_limits_assigned_per_stage(client, store, monkeypatch):
+    """whatif 路径:阶段1 收 stage1 上限,阶段2/3 收 stage23 压缩上限。"""
+    _install_session(store)
+    seen = _record_configure(monkeypatch)
+    monkeypatch.setattr(web_app, "_WHATIF_STAGE1_LIMIT", 15.0)
+    monkeypatch.setattr(web_app, "_WHATIF_STAGE23_LIMIT", 3.0)
+    resp = client.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio100"})
+    assert resp.status_code == 200
+    # 至少阶段1+阶段3 两次 _configure(有便利度项则阶段2 亦一次)。
+    assert len(seen) >= 2
+    assert seen[0] == 15.0
+    assert all(limit == 3.0 for limit in seen[1:])
+
+
+def test_whatif_stage_limit_defaults():
+    """阶段时限默认 15s/3s:最坏 21s 求解,低于 25s 墙钟与网关 ~30s。"""
+    assert web_app._WHATIF_STAGE1_LIMIT == 15.0
+    assert web_app._WHATIF_STAGE23_LIMIT == 3.0
+    assert (web_app._WHATIF_STAGE1_LIMIT + 2 * web_app._WHATIF_STAGE23_LIMIT
+            < web_app._WHATIF_WALL_BUDGET)
+
+
+def test_rerun_path_keeps_uniform_limit(monkeypatch):
+    """fake 重跑路径(不传 stage23 形参):各阶段仍统一时限,不受分段影响。"""
+    seen = _record_configure(monkeypatch)
+    result = web_app._solve_docs_in_memory(
+        _constraints_doc(), _legacy_resources_doc(), None, None, 30.0)
+    assert result["status"] in ("OPTIMAL", "FEASIBLE")
+    assert seen
+    assert all(limit == 30.0 for limit in seen)

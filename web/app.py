@@ -1561,11 +1561,18 @@ _MAX_RATIO_PCT_DEFAULT = 80
 
 # what-if 试算在 Web 请求内同步完成,而浏览器链路 CloudFront→API Gateway 有
 # ~30s 硬上限,超时网关会返回 HTML 错误页(fetch 解析 JSON 报 is not valid JSON)。
-# 求解器一次 solve 最多跑 3 个阶段且每阶段独享该上限:6s/阶段 → 最坏 18s 求解
-# +建模/IO 开销,留足 30s 余量(预计数仅供决策参考,以重跑结果为准)。
-_WHATIF_TIME_LIMIT = float(os.environ.get("WHATIF_TIME_LIMIT_SEC", "6"))
+# 阶段时限按阶段分配(2026-12-30 拍板):页面预计数只取决于阶段1(最小化未分配
+# 人数,阶段2/3 锁定未分数后只优化便利度/成本),容量放开场景统一 6s 证不到
+# 最优会低估预计数,故阶段1 给足 15s、阶段2/3 各压到 3s,最坏 21s 求解
+# +建模/IO 开销,仍留足 30s 余量(预计数仅供决策参考,以重跑结果为准)。
+_WHATIF_STAGE1_LIMIT = float(os.environ.get("WHATIF_STAGE1_LIMIT_SEC", "15"))
+_WHATIF_STAGE23_LIMIT = float(os.environ.get("WHATIF_STAGE23_LIMIT_SEC", "3"))
 # 试算路由整体墙钟兜底:超时返回 JSON 504,保证浏览器永远拿到 JSON 而非网关 HTML。
 _WHATIF_WALL_BUDGET = float(os.environ.get("WHATIF_WALL_BUDGET_SEC", "25"))
+# 分阶段时限注入锁:solve() 的阶段上限经包装 pipeline.solver._configure 按
+# 阶段次序注入,包装是进程级临时替换,须串行化(Lambda 单实例单并发本无竞争,
+# 本地 threaded 调试下两个试算并发时各自串行等待)。
+_WHATIF_STAGE_LOCK = threading.Lock()
 
 # EK 方案识别:方案「航空公司」字段含该关键字即视为 EK(阿联酋航空)方案。
 _EK_AIRLINE_KEYWORD = "阿联酋"
@@ -1812,10 +1819,12 @@ def _diff_resources_seats(old_doc, new_doc):
 
 
 def _solve_docs_in_memory(constraints_doc, resources_doc, preflight_report,
-                          confirmations, time_limit_sec):
+                          confirmations, time_limit_sec, stage23_limit_sec=None):
     """用任务文档在内存中跑求解(与 Solver Lambda 同一求解器、同一预检派生)。
 
     what-if 试算与 fake-token 测试任务的重跑共用;不写任何任务数据。
+    stage23_limit_sec 为空:各阶段统一 time_limit_sec(重跑路径);
+    否则阶段1 用 time_limit_sec、阶段2/3 用 stage23_limit_sec(what-if 路径)。
     """
     from pipeline.constraints import load_constraints
     from pipeline.resources import load_resources
@@ -1845,12 +1854,39 @@ def _solve_docs_in_memory(constraints_doc, resources_doc, preflight_report,
         if effective_config.cost_mode == COST_UNRESOLVED:
             raise ValueError(effective_config.cost_reason or "缺价模式未确认,禁止求解")
 
-    result = solve(
-        constraints,
-        resources,
-        time_limit_sec=time_limit_sec,
-        effective_config=effective_config,
-    )
+    if stage23_limit_sec is None:
+        result = solve(
+            constraints,
+            resources,
+            time_limit_sec=time_limit_sec,
+            effective_config=effective_config,
+        )
+    else:
+        # 分阶段时限(不改求解器代码):solve() 对阶段1→2→3 各调一次 pipeline.solver
+        # 模块级 _configure,按调用次序注入 [阶段1, 阶段2/3, 阶段2/3] 上限。
+        # shortcut: 依赖 solve() 的阶段调用次序,求解器阶段结构变化时需同步此处。
+        from pipeline import solver as _solver_mod
+
+        stage_limits = [time_limit_sec, stage23_limit_sec, stage23_limit_sec]
+        calls = {"n": 0}
+        orig_configure = _solver_mod._configure
+
+        def _staged_configure(solver, _limit):
+            idx = min(calls["n"], len(stage_limits) - 1)
+            calls["n"] += 1
+            return orig_configure(solver, stage_limits[idx])
+
+        with _WHATIF_STAGE_LOCK:
+            _solver_mod._configure = _staged_configure
+            try:
+                result = solve(
+                    constraints,
+                    resources,
+                    time_limit_sec=time_limit_sec,
+                    effective_config=effective_config,
+                )
+            finally:
+                _solver_mod._configure = orig_configure
     if isinstance(result, Solution):
         return {
             "status": result.status,
@@ -2110,8 +2146,8 @@ def adjust_whatif(sid):
         )
     # 墙钟兜底线程:求解超过 _WHATIF_WALL_BUDGET 即返回 JSON 504,避免网关
     # ~30s 超时把 HTML 错误页甩给浏览器。shortcut: 超时后求解线程仍在后台
-    # 跑到自身阶段上限(≤3×_WHATIF_TIME_LIMIT),Lambda 冻结期间不耗 CPU;
-    # 若超时频发,调小 WHATIF_TIME_LIMIT_SEC。
+    # 跑到自身阶段上限(≤_WHATIF_STAGE1_LIMIT+2×_WHATIF_STAGE23_LIMIT),
+    # Lambda 冻结期间不耗 CPU;若超时频发,调小 WHATIF_STAGE*_LIMIT_SEC。
     holder = {}
 
     def _run_trial():
@@ -2119,7 +2155,7 @@ def adjust_whatif(sid):
             holder["estimate"] = _solve_docs_in_memory(
                 constraints_new, resources_new,
                 docs["preflight_report"], docs["confirmations"],
-                _WHATIF_TIME_LIMIT,
+                _WHATIF_STAGE1_LIMIT, _WHATIF_STAGE23_LIMIT,
             )
         except Exception as exc:  # noqa: BLE001 - 统一落 JSON 错误
             holder["error"] = exc
