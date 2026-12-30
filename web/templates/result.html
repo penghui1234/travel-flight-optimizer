@@ -34,6 +34,29 @@ tbody tr:hover { background: #f8fafc; }
          color: #2563eb; font-size: 0.78rem; text-decoration: none; }
 .pager a.size-btn:hover { border-color: #2563eb; }
 .pager a.size-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+/* 候选生死矩阵 */
+.matrix-table { table-layout: fixed; }
+.matrix-table td, .matrix-table th { border: 1px solid #cbd5e1; text-align: center;
+        padding: 7px 8px; font-size: 0.8rem; }
+.matrix-table th { background: #f8fafc; }
+.matrix-table td.pair { text-align: left; font-weight: 600; }
+.matrix-table td.pair .airline { display: block; font-weight: 400; font-size: 0.7rem;
+        color: #64748b; white-space: pre-line; }
+.matrix-table td.m-alive { background: #16a34a; color: #fff; font-weight: 600; }
+.matrix-table td.m-full { background: #dc2626; color: #fff; font-weight: 600; }
+.matrix-table td.m-remark0, .matrix-table td.m-remark_full { background: #f1c40f;
+        color: #5d4e00; font-weight: 600; }
+.matrix-table td.m-blank { border: 2px dashed #94a3b8; color: #94a3b8; background: #fafafa; }
+.matrix-table td.m-ek { background: #566573; color: #fff; font-weight: 600; }
+.matrix-legend span.lg { display: inline-block; padding: 3px 10px; margin-right: 8px;
+        border-radius: 3px; font-size: 0.74rem; }
+.lg-alive { background: #16a34a; color: #fff; }
+.lg-full { background: #dc2626; color: #fff; }
+.lg-remark { background: #f1c40f; color: #5d4e00; }
+.lg-blank { border: 2px dashed #94a3b8; color: #64748b; }
+.lg-ek { background: #566573; color: #fff; }
+.matrix-note { color: #a04000; font-size: 0.76rem; margin: 8px 0 2px; }
+.sharedmark { display: block; font-size: 0.66rem; font-weight: 400; opacity: .88; margin-top: 2px; }
 {% endblock %}
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
@@ -138,6 +161,57 @@ tbody tr:hover { background: #f8fafc; }
     <a href="/session/{{ sid }}/download/stats.csv" class="btn btn-primary">下载座位统计（CSV）</a>
   </div>
 </div>
+
+{% if is_new_format %}
+<div class="card" id="matrix-card" style="border-left:4px solid #16a34a">
+  <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px">
+    <h3 style="font-size:0.95rem;margin-bottom:6px">候选生死矩阵（方案 × 舱位）</h3>
+    {% if can_decide %}
+    <a href="/session/{{ sid }}/adjust" class="btn btn-primary">在线调整，争取多分配</a>
+    {% endif %}
+  </div>
+  {% if matrix %}
+  <p class="matrix-note">
+    机位口径：已预订团位+计划追加机位；空白=该舱位不可用；备注优先（「已没有公务舱」=0、「剩余 N 个公务舱」只帽本方案）；红格上限=逐段机位×客座率系数，当前客座率上限 {{ matrix.ratio_pct }}%。
+  </p>
+  <div class="table-wrap">
+    <table class="matrix-table">
+      <thead>
+        <tr><th class="pair">方案</th><th>F 头等舱</th><th>C 公务舱</th><th>Y 经济舱</th></tr>
+      </thead>
+      <tbody>
+        {% for row in matrix.rows %}
+        <tr>
+          <td class="pair">{{ row.name }}<span class="airline">{{ row.airlines }}</span></td>
+          {% if row.all_blank %}
+          <td colspan="3" class="m-ek">{{ row.blank_label }}</td>
+          {% else %}
+          {% for cabin in ['F', 'C', 'Y'] %}
+          {% set cell = row.cells[cabin] %}
+          <td class="m-{{ cell.status }}">{{ cell.text }}{% if cell.shared %}<span class="sharedmark">▲共享航班 {{ cell.shared }}</span>{% endif %}</td>
+          {% endfor %}
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="matrix-legend" style="margin:10px 0 2px">
+    图例：
+    <span class="lg lg-alive">活（标剩余量）</span>
+    <span class="lg lg-full">占满（占用/上限）</span>
+    <span class="lg lg-remark">备注封死</span>
+    <span class="lg lg-blank">空白（无数据/不可用）</span>
+    <span class="lg lg-ek">整案不可用</span>
+  </p>
+  {% for note in matrix.shared_notes %}
+  <p class="matrix-note">▲ {{ note.text }}</p>
+  {% endfor %}
+  {% else %}
+  <p style="font-size:0.84rem;color:#64748b;margin:6px 0 2px">机位状态待求解后生成。</p>
+  {% endif %}
+</div>
+{% endif %}
 
 {% if unassigned_rows %}
 <div class="card" style="border-left:4px solid #dc2626">
