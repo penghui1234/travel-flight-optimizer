@@ -34,6 +34,34 @@ tbody tr:hover { background: #f8fafc; }
          color: #2563eb; font-size: 0.78rem; text-decoration: none; }
 .pager a.size-btn:hover { border-color: #2563eb; }
 .pager a.size-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+/* 未分人员表增强(拍板 2026-12-31):需求舱位列、两段式原因(首句死因构成+
+   原候选对长文收敛小字)、点行展开候选对 x 可坐舱位生死小矩阵
+   (与机位看板同色同图例,逐格标死因) */
+tr.u-expandable { cursor: pointer; }
+tr.u-expandable:hover { background: #eff6ff; }
+.u-arrow { display: inline-block; font-size: 0.68rem; color: #2563eb; margin-right: 4px; }
+.u-first { font-size: 0.82rem; color: #0f172a; font-weight: 600; }
+.u-reason-orig { color: #94a3b8; font-size: 0.72rem; margin-top: 3px; }
+tr.u-detail > td { background: #f8fafc; }
+.mini-matrix { table-layout: auto; margin: 4px 0 6px; }
+.mini-matrix td, .mini-matrix th { border: 1px solid #cbd5e1; text-align: center;
+        padding: 4px 7px; font-size: 0.74rem; }
+.mini-matrix th { background: #f8fafc; }
+.mini-matrix td.pair { text-align: left; font-weight: 600; white-space: nowrap; }
+.mini-matrix td.m-alive { background: #16a34a; color: #fff; font-weight: 600; }
+.mini-matrix td.m-full { background: #dc2626; color: #fff; font-weight: 600; }
+.mini-matrix td.m-remark0, .mini-matrix td.m-remark_full { background: #f1c40f;
+        color: #5d4e00; font-weight: 600; }
+.mini-matrix td.m-blank { border: 2px dashed #94a3b8; color: #94a3b8; background: #fafafa; }
+.mini-matrix td.m-ek { background: #566573; color: #fff; font-weight: 600; }
+.mini-legend { margin: 2px 0 0; }
+.mini-legend span.lg { display: inline-block; padding: 2px 8px; margin-right: 6px;
+        border-radius: 3px; font-size: 0.7rem; }
+.lg-alive { background: #16a34a; color: #fff; }
+.lg-full { background: #dc2626; color: #fff; }
+.lg-remark { background: #f1c40f; color: #5d4e00; }
+.lg-blank { border: 2px dashed #94a3b8; color: #64748b; }
+.lg-ek { background: #566573; color: #fff; }
 {% endblock %}
 {% block content %}
 {% set infeasible = result.status == 'INFEASIBLE' %}
@@ -158,16 +186,67 @@ tbody tr:hover { background: #f8fafc; }
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>人员ID</th><th>属地城市</th><th>户籍号</th><th>未分配原因</th></tr>
+        <tr><th>人员ID</th><th>属地城市</th><th>户籍号</th>
+          {% if unassigned_details %}<th>需求舱位</th>{% endif %}
+          <th>未分配原因</th></tr>
       </thead>
       <tbody>
         {% for u in unassigned_page_rows %}
-        <tr>
-          <td><code style="font-size:0.76rem">{{ u.person_id }}</code></td>
+        {% set d = unassigned_details.get(u.person_id) if unassigned_details else None %}
+        <tr{% if d %} class="u-expandable" data-target="u-detail-{{ loop.index }}" title="点击展开该人候选对 x 可坐舱位生死小矩阵"{% endif %}>
+          <td><code style="font-size:0.76rem">{% if d %}<span class="u-arrow">▶</span>{% endif %}{{ u.person_id }}</code></td>
           <td>{{ u.city }}</td>
           <td>{{ u.household }}</td>
-          <td style="font-size:0.78rem">{{ u.reason }}</td>
+          {% if unassigned_details %}
+          <td style="font-size:0.8rem;white-space:nowrap">{{ d.demand_label if d else '—' }}</td>
+          {% endif %}
+          <td style="font-size:0.78rem">
+            {% if d %}
+            <div class="u-first">{{ d.first_reason }}</div>
+            <div class="u-reason-orig">{{ u.reason }}</div>
+            {% else %}
+            {{ u.reason }}
+            {% endif %}
+          </td>
         </tr>
+        {% if d %}
+        <tr class="u-detail" id="u-detail-{{ loop.index }}" style="display:none">
+          <td colspan="{{ 5 if unassigned_details else 4 }}">
+            <div style="font-size:0.76rem;color:#475569;margin:2px 0 4px">
+              {{ u.person_id }} 的候选对 x 可坐舱位生死小矩阵（与机位看板同格同色，逐格标死因）：
+            </div>
+            <table class="mini-matrix">
+              <thead>
+                <tr><th class="pair">候选方案</th>
+                  {% for c in d.allowed %}<th>{{ c }} {{ cabin_names[c] }}</th>{% endfor %}
+                </tr>
+              </thead>
+              <tbody>
+                {% for m in d.mini %}
+                <tr>
+                  <td class="pair">{{ m.name }}</td>
+                  {% if m.all_blank %}
+                  <td colspan="{{ d.allowed | length }}" class="m-ek">{{ m.label }}</td>
+                  {% else %}
+                  {% for cell in m.cells %}
+                  <td class="m-{{ cell.status }}">{{ cell.text }}</td>
+                  {% endfor %}
+                  {% endif %}
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            <p class="mini-legend">
+              图例：
+              <span class="lg lg-alive">绿 = 有剩余</span>
+              <span class="lg lg-full">红 = 占满（含占用/上限）</span>
+              <span class="lg lg-remark">黄 = 备注封死</span>
+              <span class="lg lg-blank">灰 = 空白</span>
+              <span class="lg lg-ek">整案不可用</span>
+            </p>
+          </td>
+        </tr>
+        {% endif %}
         {% endfor %}
       </tbody>
     </table>
@@ -273,5 +352,16 @@ function confirmFinish() {
     message: '确认完成任务吗?\n完成后将不能再调整。'
   });
 }
+/* 未分配名单:点行展开/收起该人候选对 x 可坐舱位生死小矩阵 */
+document.querySelectorAll('tr.u-expandable').forEach(function (tr) {
+  tr.addEventListener('click', function () {
+    const t = document.getElementById(tr.getAttribute('data-target'));
+    if (!t) return;
+    const open = t.style.display === 'none';
+    t.style.display = open ? 'table-row' : 'none';
+    const arrow = tr.querySelector('.u-arrow');
+    if (arrow) arrow.textContent = open ? '▼' : '▶';
+  });
+});
 </script>
 {% endblock %}

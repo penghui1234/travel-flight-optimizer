@@ -77,6 +77,27 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .adjust-table td.fix-pair { text-align: left; font-weight: 600; white-space: nowrap; }
 .adjust-table td.fix-pair .flights { display: block; font-weight: 400;
         font-size: 0.68rem; color: #64748b; }
+/* 缺口指引条(拍板 2026-12-31):按舱位汇总待分需求+每舱位瓶颈格清单,
+   每格标「N 名待分人员的候选经过此格」;数字全部实时读任务文档 */
+.gap-guide { margin-top: 10px; padding: 12px 18px; border: 1px solid #fde68a;
+        border-radius: 10px; background: #fffbeb; }
+.gg-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.gg-head b.gg-title { font-size: 0.92rem; color: #92400e; }
+.gg-sub { font-size: 0.78rem; color: #78350f; }
+.gg-sub b { color: #b91c1c; }
+.gg-cabin { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px;
+        flex-wrap: wrap; }
+.gg-cabin-name { font-weight: 700; font-size: 0.84rem; color: #0f172a;
+        white-space: nowrap; line-height: 24px; }
+.gg-demand { font-size: 0.78rem; color: #b91c1c; font-weight: 600;
+        white-space: nowrap; line-height: 24px; }
+.gg-cell { display: inline-block; margin: 2px 6px 2px 0; padding: 3px 8px;
+        border-radius: 4px; font-size: 0.74rem; font-weight: 600; }
+.gg-cell i { font-style: normal; font-weight: 400; opacity: .88; margin-left: 4px; }
+.gg-cell.gg-full { background: #dc2626; color: #fff; }
+.gg-cell.gg-remark { background: #f1c40f; color: #5d4e00; }
+.gg-cell.gg-blank { border: 2px dashed #94a3b8; color: #64748b; background: #fafafa; }
+.gg-none { font-size: 0.78rem; color: #16a34a; line-height: 24px; }
 {% endblock %}
 {% block content %}
 <div class="card" id="matrix-board">
@@ -115,6 +136,38 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
     {% endif %}
     <span class="bs-go">结果页 ›</span>
   </a>
+  {% endif %}
+  {% if gap_guide %}
+  <!-- 缺口指引条(拍板 2026-12-31):按舱位汇总待分需求(人员职级规则需求舱位,
+       与求解器同口径);每舱位列出瓶颈格(占满/备注封死/空白),每格标
+       「N 名待分人员的候选经过此格」(候选=全部方案对 x 可坐舱位,
+       与 39 格同一套机位计算) -->
+  <div class="gap-guide" id="gap-guide">
+    <div class="gg-head">
+      <b class="gg-title">缺口指引</b>
+      <span class="gg-sub">待分需求（按职级规则需求舱位）：
+        Y 经济舱 <b>{{ gap_guide.demand.Y }}</b> 名 ·
+        C 公务舱 <b>{{ gap_guide.demand.C }}</b> 名 ·
+        F 头等舱 <b>{{ gap_guide.demand.F }}</b> 名
+        {%- if gap_guide.unknown %} · {{ gap_guide.unknown }} 名职级规则缺失未计入{% endif %}
+      </span>
+    </div>
+    {% for gc in gap_guide.cabins %}
+    <div class="gg-cabin">
+      <span class="gg-cabin-name">{{ gc.cabin }} {{ gc.name }}</span>
+      <span class="gg-demand">待分 {{ gc.demand }} 名</span>
+      {% if gc.bottlenecks %}
+      <span>
+        {% for cell in gc.bottlenecks %}
+        <span class="gg-cell gg-{{ cell.css }}">{{ cell.pair }} {{ cell.label }}<i>{{ cell.candidates }} 名待分候选经过</i></span>
+        {% endfor %}
+      </span>
+      {% else %}
+      <span class="gg-none">无瓶颈格</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
   {% endif %}
   {% if can_decide %}
   <p style="font-size:0.78rem;color:#64748b;margin-top:8px">

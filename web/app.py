@@ -33,6 +33,7 @@ import sys, os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))  # 供 rule_platform 以顶层模块导入
 from pipeline.resource_schema import ResourceValidationError, normalize_resources_document
+from pipeline.resources import Resource, allowed_cabins, resolve_cabin
 from pipeline.preflight import (
     StaleConfirmationError,
     append_audit_event,
@@ -1761,6 +1762,204 @@ def _result_matrix(sid):
             "shared_notes": shared_notes, "suggest": suggest_all}
 
 
+# ── 缺口指引条 + 未分配名单需求舱位增强(拍板 2026-12-31) ─────────────────────
+# 两个痛点:看板上看不出该往哪些舱位调、未分配名单看不出每人要什么舱。
+# 口径与求解器同源:需求舱位=resolve_cabin(人员职级规则的可乘坐舱位,
+# 可降不可升),可坐舱位=allowed_cabins;候选=全部方案对 x 可坐舱位
+# (与求解器 unit x 全部 pair 候选变量、结果页 13 候选对同一口径);
+# 格子生死复用 _result_matrix/_matrix_classify_cell 同一套机位计算,
+# 数字全部实时读当前任务文档,不写死。旧格式/产物缺失时不显示新内容。
+_NEED_CABIN_NAMES = {"F": "头等舱", "C": "商务舱", "Y": "经济舱"}
+
+
+def _person_cabin_index(resources_doc):
+    """resources.json 人员职级规则:{人员ID: 可乘坐舱位原文}。"""
+    persons = ((resources_doc or {}).get("resources") or {}).get("person") or []
+    index = {}
+    for p in persons:
+        if not isinstance(p, dict):
+            continue
+        pid = p.get("id")
+        requested = (p.get("attrs") or {}).get("可乘坐舱位")
+        if pid and isinstance(requested, str) and requested.strip():
+            index[str(pid)] = requested.strip()
+    return index
+
+
+def _cabin_need(requested):
+    """从人员职级规则(可乘坐舱位)读需求舱位与可坐舱位,与求解器同口径。
+
+    返回 {"demand": 必坐舱位, "allowed": [可坐舱位...]};无法解析返回 None。
+    """
+    if not requested:
+        return None
+    try:
+        person = Resource(id="-", attrs={"可乘坐舱位": requested})
+        return {"demand": resolve_cabin(person), "allowed": allowed_cabins(person)}
+    except Exception:
+        return None
+
+
+def _need_label(requested, need):
+    """需求舱位列文案:商务舱(可坐 C/Y)/经济舱(Y)/头等舱(可坐 F/C/Y)。"""
+    allowed = need["allowed"]
+    if len(allowed) > 1:
+        return f"{requested}(可坐 {'/'.join(allowed)})"
+    return f"{requested}({allowed[0]})"
+
+
+def _matrix_bottleneck_cells(matrix, cabin, candidates):
+    """某舱位在看板上的瓶颈格清单(占满/备注封死/空白),每格带候选经过人数。
+
+    候选经过人数 = 可坐舱位含该舱位的待分人员数(候选=全部方案对 x 可坐
+    舱位,每人在每个方案上都有该舱位候选格,故计数只随舱位变)。
+    """
+    cells = []
+    for row in matrix["rows"]:
+        if row["all_blank"]:
+            cells.append({"pair": row["name"], "kind": "空白", "css": "blank",
+                          "label": row["blank_label"], "candidates": candidates})
+            continue
+        cell = row["cells"][cabin]
+        status = cell["status"]
+        if status == "alive":
+            continue
+        if status == "full":
+            kind, css = "占满", "full"
+        elif status == "blank":
+            kind, css = "空白", "blank"
+        else:
+            kind, css = "备注封死", "remark"
+        cells.append({"pair": row["name"], "kind": kind, "css": css,
+                      "label": cell["text"], "candidates": candidates})
+    order = {"占满": 0, "备注封死": 1, "空白": 2}
+    cells.sort(key=lambda c: (order[c["kind"]], c["pair"]))
+    return cells
+
+
+def _gap_guide(sid, matrix):
+    """看板缺口指引条:按舱位汇总待分需求 + 每舱位瓶颈格清单。
+
+    数据全部实时读当前任务 solution.csv(未分名单)与 resources.json
+    (人员职级规则);无未分人员或矩阵占位时返回 None(指引条不显示)。
+    """
+    if not matrix:
+        return None
+    unassigned = _load_unassigned_rows(sid)
+    if not unassigned:
+        return None
+    docs = _session_docs(sid)
+    if not docs:
+        return None
+    cabin_index = _person_cabin_index(docs["resources"])
+    demand = {"F": 0, "C": 0, "Y": 0}
+    reach = {"F": 0, "C": 0, "Y": 0}
+    unknown = 0
+    for row in unassigned:
+        need = _cabin_need(cabin_index.get(row["person_id"]))
+        if need is None:
+            unknown += 1
+            continue
+        demand[need["demand"]] += 1
+        for cabin in need["allowed"]:
+            reach[cabin] += 1
+    cabins = []
+    # 展示顺序 Y/C/F:待分需求通常集中在经济舱,先看大头
+    for cabin in ("Y", "C", "F"):
+        cabins.append({
+            "cabin": cabin,
+            "name": _MATRIX_CABIN_NAMES[cabin],
+            "demand": demand[cabin],
+            "bottlenecks": _matrix_bottleneck_cells(matrix, cabin, reach[cabin]),
+        })
+    return {"demand": demand, "unknown": unknown, "cabins": cabins,
+            "total": sum(demand.values()) + unknown}
+
+
+def _unassigned_cabin_details(sid, page_rows):
+    """结果页未分配名单增强:需求舱位列 + 两段式原因首句 + 候选对 x 可坐舱位小矩阵。
+
+    返回 {人员ID: 明细|None};旧格式/产物缺失/矩阵占位时整体返回 None,
+    页面按旧样式只渲染原因长文。职级规则读不出来的人明细为 None:
+    需求舱位列显示「—」,原因保持原文。
+    """
+    if not page_rows:
+        return None
+    matrix = _result_matrix(sid)
+    if not matrix:
+        return None
+    docs = _session_docs(sid)
+    if not docs:
+        return None
+    cabin_index = _person_cabin_index(docs["resources"])
+    details = {}
+    for row in page_rows:
+        pid = row["person_id"]
+        requested = cabin_index.get(pid)
+        need = _cabin_need(requested)
+        if need is None:
+            details[pid] = None
+            continue
+        demand = need["demand"]
+        allowed = need["allowed"]
+        # 需求舱位候选生死统计:候选=全部方案对 x 需求舱位
+        counts = {"full": 0, "remark": 0, "blank": 0, "alive": 0}
+        for mrow in matrix["rows"]:
+            if mrow["all_blank"]:
+                counts["blank"] += 1
+                continue
+            status = mrow["cells"][demand]["status"]
+            if status == "alive":
+                counts["alive"] += 1
+            elif status == "full":
+                counts["full"] += 1
+            elif status == "blank":
+                counts["blank"] += 1
+            else:
+                counts["remark"] += 1
+        total = len(matrix["rows"])
+        parts = []
+        if counts["full"]:
+            parts.append(f"占满 {counts['full']}")
+        if counts["remark"]:
+            parts.append(f"备注封死 {counts['remark']}")
+        if counts["blank"]:
+            parts.append(f"空白 {counts['blank']}")
+        breakdown = "、".join(parts)
+        xname = _NEED_CABIN_NAMES[demand]
+        if counts["alive"] == 0:
+            first_reason = (
+                f"需{xname}:{total} 个{xname}候选全灭({breakdown})"
+            )
+        else:
+            dead = total - counts["alive"]
+            first_reason = (
+                f"需{xname}:{total} 个{xname}候选中 {dead} 死({breakdown})、"
+                f"{counts['alive']} 活但机位竞争未分到"
+            )
+        # 小矩阵:候选对 x 可坐舱位,与看板同格同色同图例
+        mini = []
+        for mrow in matrix["rows"]:
+            if mrow["all_blank"]:
+                mini.append({"name": mrow["name"], "all_blank": True,
+                             "label": mrow["blank_label"]})
+                continue
+            cells = [
+                {"cabin": cabin, "status": mrow["cells"][cabin]["status"],
+                 "text": mrow["cells"][cabin]["text"]}
+                for cabin in allowed
+            ]
+            mini.append({"name": mrow["name"], "all_blank": False,
+                         "cells": cells})
+        details[pid] = {
+            "demand_label": _need_label(requested, need),
+            "first_reason": first_reason,
+            "allowed": allowed,
+            "mini": mini,
+        }
+    return details
+
+
 @app.route("/session/<sid>/result")
 def result(sid):
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
@@ -1800,6 +1999,9 @@ def result(sid):
             usize=usize,
         ))
     unassigned_page_rows = unassigned_rows[(upage - 1) * usize: upage * usize]
+    # 未分配名单增强(需求舱位列/两段式原因/点行展开小矩阵);旧格式或
+    # 产物缺失时返回 None,名单保持旧样式
+    unassigned_details = _unassigned_cabin_details(sid, unassigned_page_rows)
     # 应分人数 = 已分 + 未分,用于「已安排 N/M」统计卡语义(N=已分、M=应分)。
     expected_persons = total_persons + unassigned_total
     # 数据源总人数(提取产物 people_llm.json 行数),统计卡展示用;缺失时不展示
@@ -1818,6 +2020,8 @@ def result(sid):
                            total_persons=total_persons, followups=followups,
                            unassigned_rows=unassigned_rows,
                            unassigned_page_rows=unassigned_page_rows,
+                           unassigned_details=unassigned_details,
+                           cabin_names=_MATRIX_CABIN_NAMES,
                            unassigned_total=unassigned_total,
                            expected_persons=expected_persons,
                            total_source_persons=total_source_persons,
@@ -1876,8 +2080,12 @@ def matrix_board(sid):
     # 结果摘要条:本次已分/未分(实时解析 solution.csv)+前次人数记录
     # (增减徽标,无记录只显示本次);INFEASIBLE 无产物不显示。
     board_summary = None
+    gap_guide = None
     if solve_result.get("status") != "INFEASIBLE":
         board_summary = _board_summary_counts(sid)
+        # 缺口指引条:按舱位汇总待分需求+每舱位瓶颈格(实时读任务文档,
+        # 与矩阵同一套机位口径);无未分人员时不显示
+        gap_guide = _gap_guide(sid, matrix)
     prev_summary = _prev_board_summary(sid)
     return render_template("matrix.html", sid=sid, result=solve_result,
                            matrix=matrix, can_decide=can_decide,
@@ -1887,6 +2095,7 @@ def matrix_board(sid):
                            current_ratio_pct=current_ratio_pct,
                            board_summary=board_summary,
                            prev_summary=prev_summary,
+                           gap_guide=gap_guide,
                            active_page="task")
 
 
