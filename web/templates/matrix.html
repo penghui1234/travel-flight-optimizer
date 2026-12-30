@@ -25,6 +25,22 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .lg-ek { background: #566573; color: #fff; }
 .matrix-note { color: #a04000; font-size: 0.76rem; margin: 8px 0 2px; }
 .sharedmark { display: block; font-size: 0.66rem; font-weight: 400; opacity: .88; margin-top: 2px; }
+/* 结果摘要条:本次已分/未分大数+与前次求解人数的增减徽标,点击跳结果页 */
+.board-summary { display: flex; align-items: center; gap: 26px; margin-top: 12px;
+        padding: 12px 18px; border: 1px solid #e2e8f0; border-radius: 10px;
+        background: #f8fafc; text-decoration: none; color: inherit; }
+.board-summary:hover { border-color: #93c5fd; background: #eff6ff; }
+.bs-item { display: flex; align-items: baseline; gap: 7px; }
+.bs-num { font-size: 1.7rem; font-weight: 700; color: #0f172a; line-height: 1.1; }
+.bs-label { font-size: 0.78rem; color: #64748b; }
+.bs-badge { font-size: 0.8rem; padding: 5px 12px; border-radius: 6px; }
+.bs-badge.bs-up { background: #dcfce7; color: #166534; }
+.bs-badge.bs-down { background: #fee2e2; color: #b91c1c; }
+.bs-badge.bs-flat { background: #e2e8f0; color: #475569; }
+.bs-go { margin-left: auto; font-size: 0.78rem; color: #2563eb; }
+/* 死格(备注封死/整案不可用/占满/空白)可点:点开调整弹窗并带出建议修法 */
+.matrix-table td.m-click { cursor: pointer; }
+.matrix-table td.m-click:hover { outline: 2px solid #2563eb; outline-offset: -2px; }
 /* 调整弹窗(项目弹窗规范:半透明遮罩+白卡片居中;宽卡承载机位表格) */
 .adjust-card { width: min(1020px, calc(100vw - 32px)); max-height: 88vh;
         display: flex; flex-direction: column; }
@@ -64,9 +80,22 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
       {% endif %}
     </div>
   </div>
+  {% if board_summary %}
+  <!-- 结果摘要条:本次已分/未分大数;有前次人数记录时带增减徽标;点击跳结果页 -->
+  <a href="/session/{{ sid }}/result" class="board-summary" title="点击查看结果页明细">
+    <span class="bs-item"><span class="bs-num">{{ board_summary.assigned }}</span><span class="bs-label">已分</span></span>
+    <span class="bs-item"><span class="bs-num">{{ board_summary.unassigned }}</span><span class="bs-label">未分</span></span>
+    {% if prev_summary %}
+    {% set da = board_summary.assigned - prev_summary.assigned %}
+    {% set du = board_summary.unassigned - prev_summary.unassigned %}
+    <span class="bs-badge {{ 'bs-up' if da > 0 else ('bs-down' if da < 0 else 'bs-flat') }}">上次 {{ prev_summary.assigned }}/{{ prev_summary.unassigned }} → 本次 {{ board_summary.assigned }}/{{ board_summary.unassigned }}（已分 {{ ('+' ~ da) if da > 0 else da }}，未分 {{ ('+' ~ du) if du > 0 else du }}）</span>
+    {% endif %}
+    <span class="bs-go">结果页 ›</span>
+  </a>
+  {% endif %}
   {% if can_decide %}
   <p style="font-size:0.78rem;color:#64748b;margin-top:8px">
-    「调整机位」在看板就地弹窗修改客座率上限与各方案机位数字，确认后直接重新求解；本页数据实时读取最新结果，图自动更新。
+    「调整机位」在看板就地弹窗修改客座率上限与各方案机位数字，确认后直接重新求解；本页数据实时读取最新结果，图自动更新。死格（备注封死/整案不可用/占满/空白）可直接点击，弹窗自动带出建议修法，可改后再确认。
   </p>
   {% endif %}
   {% if solving and not board_failed %}
@@ -92,11 +121,15 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         <tr>
           <td class="pair">{{ row.name }}<span class="airline">{{ row.airlines }}</span></td>
           {% if row.all_blank %}
-          <td colspan="3" class="m-ek">{{ row.blank_label }}</td>
+          <td colspan="3" class="m-ek{% if can_decide %} m-click{% endif %}"
+              data-pid="{{ row.pair_id }}" data-cabin="" data-status="ek"
+              {% if row.suggest_reserved %} data-suggest='{{ row.suggest_reserved | tojson }}'{% endif %}>{{ row.blank_label }}</td>
           {% else %}
           {% for cabin in ['F', 'C', 'Y'] %}
           {% set cell = row.cells[cabin] %}
-          <td class="m-{{ cell.status }}">{{ cell.text }}{% if cell.shared %}<span class="sharedmark">▲共享航班 {{ cell.shared }}</span>{% endif %}</td>
+          <td class="m-{{ cell.status }}{% if can_decide and cell.status != 'alive' %} m-click{% endif %}"
+              data-pid="{{ row.pair_id }}" data-cabin="{{ cabin }}" data-status="{{ cell.status }}"
+              {% if cell.get('suggest_extra') is not none %} data-suggest-extra="{{ cell.suggest_extra }}"{% endif %}>{{ cell.text }}{% if cell.shared %}<span class="sharedmark">▲共享航班 {{ cell.shared }}</span>{% endif %}</td>
           {% endfor %}
           {% endif %}
         </tr>
@@ -194,9 +227,64 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 </form>
 
 <script>
-function openAdjustModal() {
+function openAdjustModal(prefill) {
   document.getElementById('adjustModal').style.display = 'flex';
+  if (!prefill) return;
+  /* 死格预填:只填起点值,用户可改;确认仍走 submitAdjust 同一回路 */
+  const find = function (field, cabin) {
+    return document.querySelector(
+      '#adjustModal .seat-edit[data-pid="' + prefill.pid + '"][data-field="' + field +
+      '"][data-cabin="' + (cabin || '') + '"]');
+  };
+  if (prefill.kind === 'remark_clear') {
+    /* 备注封死格:备注剩余公务舱清空(=恢复公式值) */
+    const inp = find('备注剩余公务舱');
+    if (inp) { inp.value = ''; inp.focus(); }
+  } else if (prefill.kind === 'ek_fill') {
+    /* 整案不可用行:已预订团位 F/C/Y 预填建议补录量(总承运 x25%,服务端给值) */
+    ['F', 'C', 'Y'].forEach(function (cb) {
+      const v = (prefill.values || {})[cb];
+      if (v === undefined || v === null) return;
+      const inp = find('已预订团位', cb);
+      if (inp) inp.value = v;
+    });
+    const first = find('已预订团位', 'F') || find('已预订团位', 'C');
+    if (first) first.focus();
+  } else if (prefill.kind === 'extra') {
+    /* 占满格:该舱位计划追加预填 现值+建议追加量 */
+    const inp = find('计划追加机位', prefill.cabin);
+    if (inp) {
+      const cur = inp.value.trim();
+      inp.value = (/^\d+$/.test(cur) ? parseInt(cur, 10) : 0) + prefill.value;
+      inp.focus();
+      inp.select();
+    }
+  } else if (prefill.kind === 'focus') {
+    /* 空白格:只聚焦该舱位追加输入格,不预填数字 */
+    const inp = find('计划追加机位', prefill.cabin);
+    if (inp) inp.focus();
+  }
 }
+/* 死格(备注封死/整案不可用/占满/空白)点击:带建议修法开弹窗 */
+document.querySelectorAll('#matrix-board td.m-click').forEach(function (td) {
+  td.addEventListener('click', function () {
+    const pid = td.getAttribute('data-pid');
+    const status = td.getAttribute('data-status');
+    const cabin = td.getAttribute('data-cabin');
+    if (status === 'remark0' || status === 'remark_full') {
+      openAdjustModal({kind: 'remark_clear', pid: pid});
+    } else if (status === 'ek') {
+      let values = {};
+      try { values = JSON.parse(td.getAttribute('data-suggest') || '{}'); } catch (e) {}
+      openAdjustModal({kind: 'ek_fill', pid: pid, values: values});
+    } else if (status === 'full') {
+      openAdjustModal({kind: 'extra', pid: pid, cabin: cabin,
+                       value: parseInt(td.getAttribute('data-suggest-extra') || '1', 10)});
+    } else if (status === 'blank') {
+      openAdjustModal({kind: 'focus', pid: pid, cabin: cabin});
+    }
+  });
+});
 function closeAdjustModal() {
   document.getElementById('adjustModal').style.display = 'none';
 }

@@ -1472,6 +1472,52 @@ def _page_size_arg(name):
     return size if size in PAGE_SIZE_OPTIONS else PAGE_SIZE_DEFAULT
 
 
+# ── 看板结果摘要条(拍板 2026-12-31 缺口-1) ─────────────────────────────
+# 摘要条显示本次已分/未分大数(实时解析最新 solution.csv,与结果页同源),
+# 以及与前次求解人数的增减徽标;前次人数在重跑触发时记录(只记人数不记
+# 名单,prev_board_summary.json),重跑完成后徽标自动算出增减;无前次记录
+# 时只显示本次数。点摘要条跳结果页。
+_PREV_BOARD_SUMMARY_KEY = "prev_board_summary.json"
+
+
+def _board_summary_counts(sid):
+    """实时解析最新 solution.csv 统计已分/未分人数;产物缺失/解析失败返回 None。"""
+    try:
+        obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/solution.csv")
+        text = obj["Body"].read().decode("utf-8-sig")
+    except Exception:
+        return None
+    assigned = 0
+    unassigned = 0
+    for rec in csv.DictReader(io.StringIO(text)):
+        if _row_is_unassigned(rec):
+            unassigned += 1
+        else:
+            assigned += 1
+    return {"assigned": assigned, "unassigned": unassigned}
+
+
+def _snapshot_prev_board_summary(sid):
+    """重跑触发时记录前次求解人数(只记人数与时间,不记名单),供摘要条算增减。
+    当前无求解产物时不动,徽标继续对照上一次成功记录。"""
+    counts = _board_summary_counts(sid)
+    if counts is None:
+        return
+    counts["recorded_at"] = datetime.now(timezone.utc).isoformat()
+    _put_s3_json(f"sessions/{sid}/{_PREV_BOARD_SUMMARY_KEY}", counts)
+
+
+def _prev_board_summary(sid):
+    """读取前次求解人数记录;缺失/形状不对返回 None(摘要条不显示徽标)。"""
+    prev = _load_s3_json(f"sessions/{sid}/{_PREV_BOARD_SUMMARY_KEY}")
+    if not isinstance(prev, dict):
+        return None
+    if not all(isinstance(prev.get(k), int) and not isinstance(prev.get(k), bool)
+               for k in ("assigned", "unassigned")):
+        return None
+    return prev
+
+
 # ── 结果页候选生死矩阵(方案 x F/C/Y 三舱) ──────────────────────────────────
 # 口径与求解器完全同源:有效机位复用 pipeline.effective 的计算
 # (已预订+追加、空白=不可用、共享段合并 min、备注帽只帽本方案),
@@ -1506,10 +1552,12 @@ def _matrix_pair_all_blank(pair, leg_view):
     return True
 
 
-def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used):
+def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used,
+                          unassigned_total=0):
     """逐格分类:空白 > 备注封死(备注=0/帽已用尽) > 占满 > 活(标剩余量)。
 
     返回 {status, text, shared};shared 由调用方补(共享航班标记)。
+    占满格额外带 suggest_extra(死格预填建议追加量,口径见下)。
     """
     legs = leg_view.pair_legs.get(pair.id, [])
     if not legs:
@@ -1532,7 +1580,7 @@ def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used)
             return {"status": "remark_full",
                     "text": f"备注封死 {pair_used}/{eff_cap}", "shared": None}
     worst_rem = None
-    binding = (0, 0)
+    binding = (0, 0, None)
     for leg_id in legs:
         cap = leg_view.by_id[leg_id].capacities.get(cabin)
         limit = int(math.floor(cap * max_ratio))
@@ -1540,10 +1588,18 @@ def _matrix_classify_cell(pair, cabin, leg_view, max_ratio, leg_used, pair_used)
         rem = limit - used
         if worst_rem is None or rem < worst_rem:
             worst_rem = rem
-            binding = (used, limit)
+            binding = (used, limit, leg_id)
     if worst_rem is not None and worst_rem <= 0:
-        used, limit = binding
-        return {"status": "full", "text": f"占满 {used}/{limit}", "shared": None}
+        used, limit, bind_leg = binding
+        cell = {"status": "full", "text": f"占满 {used}/{limit}", "shared": None}
+        # 死格预填(占满格,拍板 2026-12-31 缺口-2):建议追加量 = 当前未分
+        # 人数全部经该舱位安置所需容量缺口折算机位
+        # = ceil((占用+未分)/客座率系数) − 当前容量(binding 段),至少 1。
+        # 只是起点,用户可改;未考虑其他舱位/方案分流,偏上限。
+        cap = leg_view.by_id[bind_leg].capacities.get(cabin) or 0
+        need = math.ceil((used + unassigned_total) / max_ratio) - cap
+        cell["suggest_extra"] = max(1, need)
+        return cell
     remaining = worst_rem if worst_rem is not None else 0
     if remark_caps:
         remaining = min(remaining, min(remark_caps) - pair_used)
@@ -1600,11 +1656,13 @@ def _result_matrix(sid):
             cabin_used[cabin] = int(raw) if raw else 0
         leg_used[leg_id] = cabin_used
     pair_usage: dict = {}
+    unassigned_total = 0
     try:
         sol_obj = s3.get_object(Bucket=BUCKET, Key=f"sessions/{sid}/solution.csv")
         sol_text = sol_obj["Body"].read().decode("utf-8-sig")
         for rec in csv.DictReader(io.StringIO(sol_text)):
             if _row_is_unassigned(rec):
+                unassigned_total += 1
                 continue
             cabin = (rec.get("舱位") or "").strip()
             if cabin not in _MATRIX_CABINS:
@@ -1614,6 +1672,7 @@ def _result_matrix(sid):
             usage[cabin] = usage.get(cabin, 0) + 1
     except Exception:
         pair_usage = {}
+        unassigned_total = 0
     # 跨方案共享物理航段(被两个及以上方案引用,如北京-4/上海-5 的 AF1025)
     ref_pairs: dict = {}
     for pair in resources.flight_pairs:
@@ -1632,14 +1691,30 @@ def _result_matrix(sid):
             label = "已预订+追加全空白 -> 整案不可用"
             if "阿联酋" in airlines:
                 label = f"EK {label}"
+            # 死格预填(整案不可用行,拍板 2026-12-31 缺口-2):建议补录量
+            # = 该方案各航段该舱位总承运人数最小值 x 25% 取整;只是起点,
+            # 用户可改;总承运缺失的舱位不给建议。
+            suggest_reserved = {}
+            for cabin in _MATRIX_CABINS:
+                totals = [
+                    leg_view.by_id[leg_id].total_capacities.get(cabin)
+                    for leg_id in leg_view.pair_legs.get(pair.id, [])
+                ]
+                totals = [t for t in totals
+                          if isinstance(t, (int, float))
+                          and not isinstance(t, bool) and t > 0]
+                if totals:
+                    suggest_reserved[cabin] = int(min(totals) * 0.25)
             rows.append({"pair_id": pair.id, "name": name, "airlines": airlines,
-                         "all_blank": True, "blank_label": label, "cells": None})
+                         "all_blank": True, "blank_label": label, "cells": None,
+                         "suggest_reserved": suggest_reserved})
             continue
         cells = {}
         for cabin in _MATRIX_CABINS:
             cell = _matrix_classify_cell(
                 pair, cabin, leg_view, max_ratio, leg_used,
                 (pair_usage.get(pair.id) or {}).get(cabin, 0),
+                unassigned_total,
             )
             if cell["status"] != "blank":
                 for leg_id in leg_view.pair_legs.get(pair.id, []):
@@ -1787,12 +1862,20 @@ def matrix_board(sid):
             _current_capacity_ratio_pct(constraints_doc.get("constraints") or [])
             or _MAX_RATIO_PCT_DEFAULT
         )
+    # 结果摘要条:本次已分/未分(实时解析 solution.csv)+前次人数记录
+    # (增减徽标,无记录只显示本次);INFEASIBLE 无产物不显示。
+    board_summary = None
+    if solve_result.get("status") != "INFEASIBLE":
+        board_summary = _board_summary_counts(sid)
+    prev_summary = _prev_board_summary(sid)
     return render_template("matrix.html", sid=sid, result=solve_result,
                            matrix=matrix, can_decide=can_decide,
                            solving=solving, board_failed=board_failed,
                            adjust_pairs=adjust_pairs,
                            adjust_resources=adjust_resources,
                            current_ratio_pct=current_ratio_pct,
+                           board_summary=board_summary,
+                           prev_summary=prev_summary,
                            active_page="task")
 
 
@@ -1826,6 +1909,8 @@ def decide(sid):
     meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
     if action == "loop":
         # 回到步骤3：清掉旧求解结果，使 _derive_step 回到审核约束
+        # (清前记录前次求解人数,看板摘要条增减徽标对照用)
+        _snapshot_prev_board_summary(sid)
         for key in ["solve_result.json", "solution.csv", "stats.csv"]:
             try:
                 s3.delete_object(Bucket=BUCKET, Key=f"sessions/{sid}/{key}")
@@ -1914,7 +1999,9 @@ def board_adjust(sid):
         "validation": constraints_doc.get("validation", {}),
     }
 
-    # 校验全部通过:机位数据落盘(与资源确认页同一键)
+    # 校验全部通过:先记录前次求解人数(摘要条增减徽标对照用,只记人数),
+    # 再落盘新机位数据(与资源确认页同一键)
+    _snapshot_prev_board_summary(sid)
     _put_s3_json(f"sessions/{sid}/resources.json", parsed)
 
     # 3) 借用决策令牌回传 loop(与「重新调整」同一输出),token 消费一次
@@ -2664,6 +2751,7 @@ def api_decide(sid):
     _api_delete(f"sessions/{sid}/review_decision.json")
     meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
     if action == "loop":
+        _snapshot_prev_board_summary(sid)
         for key in ["solve_result.json", "solution.csv", "stats.csv"]:
             _api_delete(f"sessions/{sid}/{key}")
         meta["step"] = "reviewing_constraints"
