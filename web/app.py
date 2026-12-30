@@ -9,10 +9,12 @@ Step Functions 编排后端，Flask 负责：
 3. human-in-the-loop 约束/资源审核界面
 4. 查看和下载求解结果
 """
+import copy
 import csv
 import json
 import math
 import tempfile
+import threading
 import uuid
 import time
 import urllib.parse
@@ -1877,14 +1879,15 @@ def _matrix_bottleneck_cells(matrix, cabin, candidates):
     return cells
 
 
-def _gap_guide(sid, matrix):
-    """看板缺口指引条:按舱位汇总待分需求 + 每舱位瓶颈格清单。
+def _unassigned_cabin_reach(sid):
+    """待分人员按可坐舱位的需求/经过计数(缺口指引与按需预填同一计算)。
 
-    数据全部实时读当前任务 solution.csv(未分名单)与 resources.json
-    (人员职级规则);无未分人员或矩阵占位时返回 None(指引条不显示)。
+    需求=resolve_cabin(人员职级规则的可乘坐舱位,可降不可升),经过=
+    可坐舱位含该舱位的待分人员数(候选=全部方案对 x 可坐舱位,每人
+    在每个方案上都有该舱位候选格,故计数只随舱位变)。数据全部实时
+    读当前任务 solution.csv 与 resources.json;无未分人员或任务文档
+    缺失返回 None。
     """
-    if not matrix:
-        return None
     unassigned = _load_unassigned_rows(sid)
     if not unassigned:
         return None
@@ -1903,6 +1906,24 @@ def _gap_guide(sid, matrix):
         demand[need["demand"]] += 1
         for cabin in need["allowed"]:
             reach[cabin] += 1
+    return {"demand": demand, "reach": reach, "unknown": unknown}
+
+
+def _gap_guide(sid, matrix, stats=None):
+    """看板缺口指引条:按舱位汇总待分需求 + 每舱位瓶颈格清单。
+
+    数据全部实时读当前任务 solution.csv(未分名单)与 resources.json
+    (人员职级规则);无未分人员或矩阵占位时返回 None(指引条不显示)。
+    stats 可传入已算好的 _unassigned_cabin_reach 结果(免重复读文档)。
+    """
+    if not matrix:
+        return None
+    stats = stats if stats is not None else _unassigned_cabin_reach(sid)
+    if stats is None:
+        return None
+    demand = stats["demand"]
+    reach = stats["reach"]
+    unknown = stats["unknown"]
     cabins = []
     # 展示顺序 Y/C/F:待分需求通常集中在经济舱,先看大头
     for cabin in ("Y", "C", "F"):
@@ -1914,6 +1935,53 @@ def _gap_guide(sid, matrix):
         })
     return {"demand": demand, "unknown": unknown, "cabins": cabins,
             "total": sum(demand.values()) + unknown}
+
+
+# ── 一键修复:按需缺口预填(拍板 2026-12-31) ─────────────────────────────
+# 方案联合补录改为按需:只列有死格(占满/备注封死/空白/整案不可用)的方案,
+# 每行只给死舱位的预填框;预填量=该格「候选经过此格的待分人数」真实计数,
+# 与缺口指引条同一计算(_unassigned_cabin_reach + 39 格同一套机位生死),
+# 不新造数据。格子生死口径与 _matrix_bottleneck_cells 一致。
+_FIX_DEAD_KIND = {"full": "占满", "blank": "空白",
+                  "remark0": "备注封死", "remark_full": "备注封死"}
+
+
+def _fix_demand_rows(matrix, reach):
+    """方案联合补录的死格行:只列有死格的方案,每行只给死舱位。
+
+    reach: {cabin: N} 该舱位「候选经过此格的待分人数」;每格带
+    {cabin, kind, candidates}。矩阵占位(异常/旧格式)时返回 []。
+    """
+    rows = []
+    for row in (matrix or {}).get("rows", []):
+        cells = []
+        if row.get("all_blank"):
+            for cabin in _MATRIX_CABINS:
+                cells.append({"cabin": cabin, "kind": "空白",
+                              "candidates": reach.get(cabin, 0)})
+        else:
+            for cabin in _MATRIX_CABINS:
+                cell = (row.get("cells") or {}).get(cabin) or {}
+                kind = _FIX_DEAD_KIND.get(cell.get("status"))
+                if kind is None:  # 活格不给预填框
+                    continue
+                cells.append({"cabin": cabin, "kind": kind,
+                              "candidates": reach.get(cabin, 0)})
+        if cells:
+            rows.append({"pair_id": row["pair_id"], "name": row["name"],
+                         "cells": cells})
+    return rows
+
+
+def _fix_demand_map(matrix, reach):
+    """_fix_demand_rows 的字典形态:{方案ID: {舱位: {kind, candidates}}}。"""
+    return {
+        row["pair_id"]: {
+            c["cabin"]: {"kind": c["kind"], "candidates": c["candidates"]}
+            for c in row["cells"]
+        }
+        for row in _fix_demand_rows(matrix, reach)
+    }
 
 
 def _unassigned_cabin_details(sid, page_rows):
@@ -2124,11 +2192,19 @@ def matrix_board(sid):
     # (增减徽标,无记录只显示本次);INFEASIBLE 无产物不显示。
     board_summary = None
     gap_guide = None
+    fix_demand = None
     if solve_result.get("status") != "INFEASIBLE":
         board_summary = _board_summary_counts(sid)
+        # 待分需求/候选经过计数:缺口指引条与按需预填同源,只算一次
+        stats = _unassigned_cabin_reach(sid) if matrix else None
         # 缺口指引条:按舱位汇总待分需求+每舱位瓶颈格(实时读任务文档,
         # 与矩阵同一套机位口径);无未分人员时不显示
-        gap_guide = _gap_guide(sid, matrix)
+        gap_guide = _gap_guide(sid, matrix, stats)
+        # 一键修复方案联合补录(按需预填):只列有死格的方案,每行只给
+        # 死舱位,预填量=该格候选经过此格的待分人数(与缺口指引同一计算)
+        if can_decide and matrix:
+            reach = (stats or {}).get("reach") or {}
+            fix_demand = _fix_demand_map(matrix, reach)
     prev_summary = _prev_board_summary(sid)
     return render_template("matrix.html", sid=sid, result=solve_result,
                            matrix=matrix, can_decide=can_decide,
@@ -2140,6 +2216,7 @@ def matrix_board(sid):
                            board_summary=board_summary,
                            prev_summary=prev_summary,
                            gap_guide=gap_guide,
+                           fix_demand=fix_demand,
                            active_page="task")
 
 
@@ -2333,6 +2410,494 @@ def board_adjust(sid):
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
     flash("已确认,正在重新求解;看板将自动刷新最新矩阵", "info")
     return redirect(url_for("matrix_board", sid=sid))
+
+
+# ── 最小修复(真跑求解,拍板 2026-12-31) ─────────────────────────────────
+# 一键修复面板内的纯内存搜索:按序真跑完整求解找最小修复组合——
+# 第 1 步只客座率 100%,清零(未分=0 且阶段一证到最优)则停;
+# 第 2 步加备注全恢复(与面板开关同一语义:删全部备注剩余公务舱);
+# 第 3 步加全部死格按需补录(与面板改动 1 同一数据源同一语义:已预订
+# 团位现值+N);清零则进精简轮(补录项按量从小到大逐个试撤,撤后仍 0
+# 则撤掉,精简轮最多 4 次求解);第 3 步未清零则按需量 x1.5 上探一轮,
+# 仍不清零报告当前最优组合与剩余未分。某步未在墙钟内证到阶段一最优
+# 按「未清零」继续加码(安全方向)。
+# 严格边界:不写 resources.json、不存快照、不触发状态机;搜索状态
+# (阶段/当前组合/当前最优/累计求解秒数)作为 JSON 随每次请求往返,
+# 服务端不落任何数据;前端停止请求即停止搜索(取消仅停止前端轮询)。
+# 搜索本身不自动应用、不写任何数据;搜出的组合由前端预填进调整弹窗,
+# 仍由用户点「确认并重跑」走 board_adjust 生效。
+# 每步墙钟 25 秒(沿用既有试算上限:阶段一 18s 保证明,阶段二/三各 1s
+# 象征性——本搜索只看未分人数);搜索总时长(累计求解秒数)上限约 6
+# 分钟,到顶给出当前最优组合。求解机制与已下线的 what-if 卡同源(内存
+# 试解+阶段时限+墙钟兜底+全局阶段锁),仅供本功能;cyts-solver 不动。
+_MINFIX_STAGE1_LIMIT = float(os.environ.get("MINFIX_STAGE1_LIMIT_SEC", "18"))
+_MINFIX_STAGE23_LIMIT = float(os.environ.get("MINFIX_STAGE23_LIMIT_SEC", "1"))
+_MINFIX_WALL_BUDGET = float(os.environ.get("MINFIX_WALL_BUDGET_SEC", "25"))
+_MINFIX_TOTAL_BUDGET = float(os.environ.get("MINFIX_TOTAL_BUDGET_SEC", "360"))
+_MINFIX_REFINE_MAX_SOLVES = int(os.environ.get("MINFIX_REFINE_MAX_SOLVES", "4"))
+_MINFIX_ESCALATE_FACTOR = 1.5
+_MINFIX_STAGE_LOCK = threading.Lock()
+# 单任务同一时刻仅一轮搜索:内存守卫,每次请求续约 40s,前端取消/停止
+# 请求后自动过期。shortcut: 跨 Lambda 容器不互斥,同容器并发足够常见。
+_MINFIX_ACTIVE: dict = {}
+_MINFIX_ACTIVE_TTL = 40.0
+_MINFIX_PHASE_LABELS = {
+    "step1": "第 1 步:仅客座率 100%",
+    "step2": "第 2 步:加备注全恢复",
+    "step3": "第 3 步:加全部死格按需补录",
+    "refine": "精简轮",
+    "escalate": "上探轮(按需量 x1.5)",
+}
+
+
+def _solve_docs_trial(constraints_doc, resources_doc, preflight_report,
+                      confirmations):
+    """内存真跑求解一份约束+资源文档(与 Solver Lambda 同一入口 solve())。
+
+    机制与已下线的 what-if 试算卡同源:分阶段 _configure 替换是进程级
+    monkeypatch,必须全局阶段锁串行;阶段一时限保阶段一证明,阶段二/三
+    象征性(本搜索只看未分人数与阶段一是否证最优,后两段结果不使用)。
+    返回 {status, num_assigned, num_unassigned, headcount_optimal};
+    不可行返回 status=INFEASIBLE/num_unassigned=None。
+    """
+    from pipeline.constraints import load_constraints
+    from pipeline.resources import load_resources
+    from pipeline.solver import Solution, solve
+
+    # tempfile 目录仅承载 load_constraints/load_resources 的文件形参
+    with tempfile.TemporaryDirectory(prefix="cyts-minfix-") as tmp:
+        cpath = Path(tmp) / "constraints.json"
+        rpath = Path(tmp) / "resources.json"
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(constraints_doc, f, ensure_ascii=False)
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump(resources_doc, f, ensure_ascii=False)
+        constraints = load_constraints(cpath)
+        resources = load_resources(rpath)
+
+    effective_config = None
+    if preflight_report:
+        from pipeline.effective import COST_UNRESOLVED, derive_effective_config
+        from pipeline.preflight import assert_gate_open
+
+        store = confirmations or new_confirmation_store(
+            preflight_report.get("file_version", "")
+        )
+        assert_gate_open(preflight_report, store)
+        effective_config = derive_effective_config(preflight_report, store)
+        if effective_config.cost_mode == COST_UNRESOLVED:
+            raise ValueError(
+                effective_config.cost_reason or "成本口径未确认,无法真跑求解"
+            )
+
+    # 分阶段时限:solve() 只收单一时限,三阶段各调一次模块级 _configure,
+    # 与既有试算同一手法按调用次序分配 [阶段一, 阶段二/三, 阶段二/三]。
+    from pipeline import solver as _solver_mod
+
+    stage_limits = [_MINFIX_STAGE1_LIMIT, _MINFIX_STAGE23_LIMIT,
+                    _MINFIX_STAGE23_LIMIT]
+    calls = {"n": 0}
+    orig_configure = _solver_mod._configure
+
+    def _staged_configure(solver, _limit):
+        idx = min(calls["n"], len(stage_limits) - 1)
+        calls["n"] += 1
+        return orig_configure(solver, stage_limits[idx])
+
+    with _MINFIX_STAGE_LOCK:
+        _solver_mod._configure = _staged_configure
+        try:
+            result = solve(
+                constraints,
+                resources,
+                time_limit_sec=_MINFIX_STAGE1_LIMIT,
+                effective_config=effective_config,
+            )
+        finally:
+            _solver_mod._configure = orig_configure
+    if isinstance(result, Solution):
+        return {
+            "status": result.status,
+            "num_assigned": len(result.assignments),
+            "num_unassigned": len(result.unassigned),
+            "headcount_optimal": result.headcount_optimal,
+        }
+    return {
+        "status": "INFEASIBLE",
+        "message": getattr(result, "message", ""),
+        "num_assigned": 0,
+        "num_unassigned": None,
+        "headcount_optimal": False,
+    }
+
+
+def _minfix_trial_docs(docs, combo):
+    """按组合生成真跑文档(深拷贝,S3 原文不动)。
+
+    客座率写回约束(与 board_adjust 同一 helper);备注全恢复=删全部
+    「备注剩余公务舱」帽(与面板开关同一语义);按需补录=已预订团位
+    现值+N(空白现值视为 0,与面板提交进调整弹窗的语义一致)。
+    """
+    constraints_doc = copy.deepcopy(docs["constraints"])
+    resources_doc = copy.deepcopy(docs["resources"])
+    if combo.get("ratio"):
+        edited, _ = _apply_max_ratio_to_constraints(
+            list(constraints_doc.get("constraints") or []), int(combo["ratio"])
+        )
+        constraints_doc["constraints"] = edited
+    payload = resources_doc.get("resources", resources_doc) or {}
+    pairs = payload.get("flight_pair", []) or []
+    if combo.get("remark_restore"):
+        for pair in pairs:
+            attrs = pair.get("attrs") or {}
+            attrs.pop("备注剩余公务舱", None)
+    by_id = {str(p.get("id")): p for p in pairs}
+    for sup in combo.get("supplements", []):
+        pair = by_id.get(str(sup.get("pid")))
+        if pair is None:
+            continue
+        attrs = pair.setdefault("attrs", {})
+        reserved = attrs.get("已预订团位")
+        if not isinstance(reserved, dict):
+            reserved = {}
+            attrs["已预订团位"] = reserved
+        cur = reserved.get(sup["cabin"])
+        base = cur if isinstance(cur, int) and not isinstance(cur, bool) else 0
+        reserved[sup["cabin"]] = base + int(sup["amount"])
+    return constraints_doc, resources_doc
+
+
+def _minfix_solve_step(docs, combo):
+    """真跑一步(墙钟 _MINFIX_WALL_BUDGET 兜底,超时按未清零=安全方向)。
+
+    返回 {trial, seconds, timed_out, error?};trial 为 None 表示墙钟超时
+    或求解异常。shortcut: 超时后求解线程仍在后台跑到自身阶段上限
+    (≤18+1+1s CPU),Lambda 冻结期间不算 CPU;超时频发调小
+    MINFIX_STAGE1_LIMIT_SEC。
+    """
+    constraints_doc, resources_doc = _minfix_trial_docs(docs, combo)
+    holder = {}
+
+    def _run():
+        try:
+            holder["trial"] = _solve_docs_trial(
+                constraints_doc, resources_doc,
+                docs.get("preflight_report"), docs.get("confirmations"),
+            )
+        except Exception as exc:  # 求解异常按未清零处理,不炸整轮搜索
+            holder["error"] = f"{type(exc).__name__}: {exc}"
+
+    started = time.monotonic()
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(_MINFIX_WALL_BUDGET)
+    seconds = time.monotonic() - started
+    if worker.is_alive():
+        return {"trial": None, "seconds": seconds, "timed_out": True}
+    return {"trial": holder.get("trial"), "seconds": seconds,
+            "timed_out": False, "error": holder.get("error")}
+
+
+def _minfix_same_sup(a, b):
+    return str(a.get("pid")) == str(b.get("pid")) and a.get("cabin") == b.get("cabin")
+
+
+def _minfix_un_text(un, note=""):
+    if un is None:
+        return note or "未清零"
+    base = f"未分 {un}"
+    return f"{base}({note})" if note else base
+
+
+def _minfix_phase_combo(state):
+    """当前阶段要真跑的组合(第 1 步只客座率,其后逐步加码)。"""
+    phase = state["phase"]
+    combo = {"ratio": 100, "remark_restore": phase != "step1", "supplements": []}
+    if phase == "step3":
+        combo["supplements"] = list(state["supplements"])
+    elif phase == "refine":
+        kept = list(state["kept"] or [])
+        if state["queue"]:
+            trying = state["queue"][0]
+            kept = [s for s in kept if not _minfix_same_sup(s, trying)]
+        combo["supplements"] = kept
+    elif phase == "escalate":
+        combo["supplements"] = [
+            {**s, "amount": int(math.ceil(s["amount"] * _MINFIX_ESCALATE_FACTOR)),
+             "scaled": True}
+            for s in state["supplements"]
+        ]
+    return combo
+
+
+def _minfix_initial_state(sid):
+    """新一轮搜索:全部死格按需补录项(与面板改动 1 同一数据源)。
+
+    补录量=该格「候选经过此格的待分人数」真实计数;计数为 0 的死格
+    没有待分人员经过,补了也没用,不进搜索项。矩阵占位返回 None。
+    """
+    matrix = _result_matrix(sid)
+    if not matrix:
+        return None
+    stats = _unassigned_cabin_reach(sid)
+    reach = (stats or {}).get("reach") or {}
+    supplements = []
+    for row in _fix_demand_rows(matrix, reach):
+        for cell in row["cells"]:
+            if cell["candidates"] <= 0:
+                continue
+            supplements.append({
+                "pid": row["pair_id"], "name": row["name"],
+                "cabin": cell["cabin"], "kind": cell["kind"],
+                "amount": cell["candidates"], "candidates": cell["candidates"],
+            })
+    return {"v": 1, "phase": "step1", "elapsed": 0.0, "solves": 0,
+            "supplements": supplements, "kept": None, "queue": [],
+            "removed": [], "tried_kept": [], "refine_solves": 0,
+            "best": None, "history": []}
+
+
+def _minfix_zeroed(trial, timed_out):
+    """清零口径:未分=0 且阶段一在墙钟内证到最优;否则按未清零(安全方向)。"""
+    if timed_out or not trial:
+        return False
+    return (trial.get("status") != "INFEASIBLE"
+            and trial.get("num_unassigned") == 0
+            and bool(trial.get("headcount_optimal")))
+
+
+def _minfix_final(state, *, zeroed, combo, note=None):
+    """搜索结果:最小组合清单(每项带依据)+搜索历史;只读,不落盘。"""
+    hist = {h["phase"]: h for h in state["history"]}
+    items = []
+    if combo.get("ratio"):
+        h = hist.get("step1")
+        if h and h["zeroed"]:
+            why = "第 1 步:仅客座率 100% 即清零"
+        elif h:
+            why = ("第 1 步:仅客座率 100% → "
+                   f"{_minfix_un_text(h['unassigned'], h['note'])},需要加码")
+        else:
+            why = "基础杠杆"
+        items.append({"label": f"客座率上限调至 {combo['ratio']}%", "why": why})
+    if combo.get("remark_restore"):
+        h = hist.get("step2")
+        if h and h["zeroed"]:
+            why = "第 2 步:加备注全恢复后清零"
+        elif h:
+            why = ("第 2 步:加备注全恢复 → "
+                   f"{_minfix_un_text(h['unassigned'], h['note'])},需要继续加码")
+        else:
+            why = "加码杠杆"
+        items.append({"label": "备注全恢复(清空全部备注剩余公务舱)", "why": why})
+    tried_kept = {(str(s["pid"]), s["cabin"]) for s in state.get("tried_kept", [])}
+    removed_keys = {(str(s["pid"]), s["cabin"]) for s in state["removed"]}
+    for sup in combo.get("supplements", []):
+        why = (f"{sup.get('candidates', sup['amount'])} 名待分人员的候选经过此格"
+               f"(死格:{sup['kind']})")
+        if sup.get("scaled"):
+            why += f";按需量 x{_MINFIX_ESCALATE_FACTOR} 上探"
+        key = (str(sup["pid"]), sup["cabin"])
+        if key in tried_kept:
+            why += ";精简轮试撤后未分回升,保留"
+        elif state["refine_solves"] and key not in removed_keys:
+            why += ";精简轮未轮到试撤(求解次数上限)"
+        items.append({
+            "label": f"{sup['name']} {sup['cabin']} 已预订团位补录 +{sup['amount']}",
+            "why": why,
+        })
+    removed = [{
+        "label": f"{s['name']} {s['cabin']} 补录 +{s['amount']}",
+        "why": "精简轮撤除后仍清零,已撤掉",
+    } for s in state["removed"]]
+    un = 0 if zeroed else (state["best"]["unassigned"] if state["best"] else None)
+    return {
+        "zeroed": zeroed,
+        "unassigned": un,
+        "combo": combo,
+        "items": items,
+        "removed": removed,
+        "history": state["history"],
+        "solves": state["solves"],
+        "elapsed": state["elapsed"],
+        "note": note,
+    }
+
+
+def _minfix_progress(state, message):
+    return {"phase": state["phase"], "solves": state["solves"],
+            "elapsed": state["elapsed"], "message": message}
+
+
+def _minfix_advance(state, outcome):
+    """按求解结果推进搜索状态机,返回 (state, progress, 最终结果|None)。"""
+    phase = state["phase"]
+    trial = outcome["trial"]
+    timed_out = outcome["timed_out"]
+    state["elapsed"] = round(state["elapsed"] + outcome["seconds"], 2)
+    state["solves"] += 1
+    zeroed = _minfix_zeroed(trial, timed_out)
+    un = None
+    if not timed_out and trial and trial.get("status") != "INFEASIBLE":
+        un = trial.get("num_unassigned")
+    proven = bool(trial and trial.get("headcount_optimal")) and not timed_out
+    if timed_out:
+        note = "墙钟超时未证阶段一最优"
+    elif outcome.get("error"):
+        note = f"求解异常:{outcome['error']}"
+    elif trial and trial.get("status") == "INFEASIBLE":
+        note = "不可行"
+    else:
+        note = "" if proven else "阶段一未证最优"
+    combo = _minfix_phase_combo(state)
+    state["history"].append({
+        "phase": phase, "label": _MINFIX_PHASE_LABELS[phase],
+        "unassigned": un, "proven": proven, "zeroed": zeroed,
+        "seconds": round(outcome["seconds"], 1), "note": note,
+    })
+    # 当前最优(只记真实跑出人数的组合)
+    if un is not None and (state["best"] is None or un < state["best"]["unassigned"]):
+        state["best"] = {"unassigned": un, "combo": combo,
+                         "label": _MINFIX_PHASE_LABELS[phase]}
+    step_msg = f"{_MINFIX_PHASE_LABELS[phase]} → {_minfix_un_text(un, note)}"
+
+    if phase == "step1":
+        if zeroed:
+            return state, _minfix_progress(state, f"{step_msg},已清零"), \
+                _minfix_final(state, zeroed=True, combo=combo)
+        state["phase"] = "step2"
+        return state, _minfix_progress(
+            state, f"{step_msg},继续加码:备注全恢复"), None
+    if phase == "step2":
+        if zeroed:
+            return state, _minfix_progress(state, f"{step_msg},已清零"), \
+                _minfix_final(state, zeroed=True, combo=combo)
+        if not state["supplements"]:
+            best = state["best"]
+            return state, _minfix_progress(
+                state, f"{step_msg};无死格可按需补录,给出当前最优组合"), \
+                _minfix_final(state, zeroed=False,
+                              combo=best["combo"] if best else combo,
+                              note="无死格可按需补录,已到加码尽头")
+        state["phase"] = "step3"
+        return state, _minfix_progress(
+            state, f"{step_msg},继续加码:全部死格按需补录"), None
+    if phase == "step3":
+        if zeroed:
+            kept = list(state["supplements"])
+            state["kept"] = kept
+            if not kept:
+                return state, _minfix_progress(state, f"{step_msg},已清零"), \
+                    _minfix_final(state, zeroed=True, combo=combo)
+            state["queue"] = sorted(
+                kept, key=lambda s: (s["amount"], s["name"], s["cabin"]))
+            state["phase"] = "refine"
+            return state, _minfix_progress(
+                state,
+                f"{step_msg},已清零;进入精简轮(按量从小到大试撤,"
+                f"最多 {_MINFIX_REFINE_MAX_SOLVES} 次求解)"), None
+        if not state["supplements"]:
+            best = state["best"]
+            return state, _minfix_progress(
+                state, f"{step_msg};无补录项可上探,给出当前最优组合"), \
+                _minfix_final(state, zeroed=False,
+                              combo=best["combo"] if best else combo,
+                              note="无补录项可上探,已到加码尽头")
+        state["phase"] = "escalate"
+        return state, _minfix_progress(
+            state, f"{step_msg},按需量 x{_MINFIX_ESCALATE_FACTOR} 上探一轮"), None
+    if phase == "refine":
+        state["refine_solves"] += 1
+        tried = state["queue"].pop(0) if state["queue"] else None
+        if tried is not None:
+            if zeroed:
+                state["kept"] = [
+                    s for s in (state["kept"] or [])
+                    if not _minfix_same_sup(s, tried)
+                ]
+                state["removed"].append(tried)
+                step_msg = (f"精简轮:撤除 {tried['name']} {tried['cabin']} "
+                            "后仍清零,已撤掉")
+            else:
+                state["tried_kept"].append(tried)
+                step_msg = (f"精简轮:撤除 {tried['name']} {tried['cabin']} → "
+                            f"{_minfix_un_text(un, note)},保留")
+        if not state["queue"] or state["refine_solves"] >= _MINFIX_REFINE_MAX_SOLVES:
+            final_combo = {"ratio": 100, "remark_restore": True,
+                           "supplements": list(state["kept"] or [])}
+            return state, _minfix_progress(state, step_msg + ";精简轮结束"), \
+                _minfix_final(state, zeroed=True, combo=final_combo)
+        return state, _minfix_progress(state, step_msg), None
+    # escalate(上探一轮后无论清零与否都收尾)
+    if zeroed:
+        return state, _minfix_progress(state, f"{step_msg},已清零"), \
+            _minfix_final(state, zeroed=True, combo=combo)
+    best = state["best"]
+    return state, _minfix_progress(
+        state, f"{step_msg};已到加码尽头,给出当前最优组合"), \
+        _minfix_final(state, zeroed=False,
+                      combo=best["combo"] if best else combo,
+                      note="已到加码尽头,报告当前最优组合与剩余未分")
+
+
+@app.route("/session/<sid>/board/minimal-fix", methods=["POST"])
+def board_minimal_fix(sid):
+    """一键修复「最小修复(真跑求解)」:按序真跑找最小组合,纯内存不写数据。
+
+    无状态续跑:每次请求只真跑当前阶段一步(≤25s 墙钟),搜索状态随
+    响应返回、由下一次请求带回;前端停止请求即停止搜索。
+    """
+    if not _SESSION_ID_RE.fullmatch(sid):
+        return jsonify({"error": "任务编号无效", "code": "bad_sid"}), 400
+    if not _load_s3_json(f"sessions/{sid}/review_decision.json"):
+        return jsonify({"error": "当前任务不在可调整状态(无决策等待),请刷新看板",
+                        "code": "no_decision"}), 409
+    body = request.get_json(silent=True) or {}
+    state = body.get("state")
+    now = time.monotonic()
+    if state is None:
+        if _MINFIX_ACTIVE.get(sid, 0.0) > now:
+            return jsonify({"error": "该任务已有一轮最小修复搜索进行中,请稍候",
+                            "code": "round_active"}), 409
+    elif not isinstance(state, dict) or state.get("v") != 1:
+        return jsonify({"error": "搜索状态无效,请重新开始", "code": "bad_state"}), 400
+    _MINFIX_ACTIVE[sid] = now + _MINFIX_ACTIVE_TTL
+    try:
+        docs = _session_docs(sid)
+        if not docs:
+            return jsonify({"error": "任务数据缺失,无法真跑求解",
+                            "code": "docs_missing"}), 500
+        if state is None:
+            state = _minfix_initial_state(sid)
+            if state is None:
+                return jsonify({"error": "矩阵或文档缺失,无法真跑求解",
+                                "code": "matrix_missing"}), 500
+        # 搜索总时长上限(累计求解秒数约 6 分钟):本步会超则直接给当前最优
+        if state["elapsed"] + _MINFIX_WALL_BUDGET > _MINFIX_TOTAL_BUDGET:
+            best = state["best"]
+            _MINFIX_ACTIVE.pop(sid, None)
+            return jsonify({
+                "done": True, "state": None,
+                "progress": _minfix_progress(
+                    state, "搜索总时长到上限(约 6 分钟),给出当前最优组合"),
+                "result": _minfix_final(
+                    state, zeroed=False,
+                    combo=best["combo"] if best else _minfix_phase_combo(state),
+                    note="搜索总时长到上限(约 6 分钟),给出当前最优组合"),
+            })
+        outcome = _minfix_solve_step(docs, _minfix_phase_combo(state))
+        state, progress, final = _minfix_advance(state, outcome)
+        if final is not None:
+            _MINFIX_ACTIVE.pop(sid, None)
+            return jsonify({"done": True, "state": None,
+                            "progress": progress, "result": final})
+        return jsonify({"done": False, "state": state,
+                        "progress": progress, "result": None})
+    except Exception as exc:  # 任何异常也必须给 JSON(前端 fetch().json())
+        _MINFIX_ACTIVE.pop(sid, None)
+        print(f"[MINFIX] search failed: {type(exc).__name__}: {exc}")
+        return jsonify({"error": f"最小修复搜索失败:{type(exc).__name__}: {exc}",
+                        "code": "minfix_error"}), 500
 
 
 # 客座率上限(%)可调范围:默认 80,可填 50-100 整数(拍板-⑥)。
