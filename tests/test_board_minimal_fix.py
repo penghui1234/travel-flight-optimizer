@@ -1,18 +1,24 @@
 # -*- coding: utf-8 -*-
-"""一键修复:按需缺口预填 + 最小修复真跑搜索的定向测试(拍板 2026-12-31)。
+"""一键修复:按需缺口预填(分摊口径)+ 最小修复真跑搜索的定向测试(拍板 2026-12-31 缺口-3)。
 
 覆盖:
-- 按需预填:面板只列有死格的方案、每行只给死舱位预填框;预填量=
-  该格「候选经过此格的待分人数」,与缺口指引条逐格一致(同一计算);
-  补录语义=现值+预填量;整案不可用(EK)三舱位全死;
+- 分摊预填:面板只列有死格的方案、每行只给死舱位预填框;预填量=
+  分摊量(该格 Σ_人(1/该人在该舱位死格候选数),逐格向上取整=
+  候选经过人数/该舱位死格数 K);分摊总量(取整前)=各舱位经过人数
+  合计;候选经过计数与缺口指引条逐格一致(同一计算,不新造数据);
+  某舱位死格数=0 或无待分经过不摊量;无人未分路径;行内标注
+  「N 名候选经过 · 按 K 格分摊」;补录语义=现值+预填量;整案不可用
+  (EK)三舱位全死;
 - 最小修复搜索(mock 求解):顺序(客座率100% → +备注全恢复 → +全部
-  死格按需补录)、各步清零即停、阶段一未证最优按未清零继续加码
-  (安全方向)、精简轮(按量升序试撤/撤后仍0则撤/最多4次求解)、
-  按需量 x1.5 上探、未清零报告当前最优组合与剩余未分、总时长上限
-  给当前最优、墙钟超时按未清零;
+  死格分摊补录)、各步清零即停、阶段一未证最优按未清零继续加码
+  (安全方向)、精简轮(按量升序逐格先减半、仍 0 再撤除,直到再减
+  就破零或 6 分钟预算用完,预算内不限次数)、按需量 x1.5 上探、
+  未清零报告当前最优组合与剩余未分、总时长上限给当前最优(精简轮
+  中途到顶给当前已清零组合)、墙钟超时按未清零;
 - 护栏:纯只读(搜索全程零落盘、resources.json 零变化)、单任务同一
   时刻仅一轮(409)、无决策等待 409、无补录项路径;
-- 面板接线:FIX_DEMAND 预填、最小修复按钮/进度/结果区、禁用词不出现。
+- 面板接线:FIX_DEMAND 预填(amount)、最小修复按钮/进度/结果区、
+  禁用词不出现。
 """
 
 from __future__ import annotations
@@ -144,7 +150,7 @@ def _fake_trial(monkeypatch, results, *, sleep_sec=0.0):
     return calls
 
 
-def _run_search(client, max_steps=15):
+def _run_search(client, max_steps=40):
     """驱动一轮搜索直到 done;返回最终响应 data。"""
     state = None
     seen = []
@@ -161,7 +167,7 @@ def _run_search(client, max_steps=15):
     raise AssertionError("搜索未在限定步数内结束")
 
 
-# ── 改动 1:按需缺口预填 ──────────────────────────────────────────────────
+# ── 改动 1:按需缺口预填(分摊口径) ────────────────────────────────────────
 
 
 def test_fix_demand_map_skips_alive_cells_and_rows():
@@ -178,26 +184,74 @@ def test_fix_demand_map_skips_alive_cells_and_rows():
          "cells": {"F": {"status": "blank"}, "C": {"status": "remark0"},
                    "Y": {"status": "remark_full"}}},
     ]}
-    m = web_app._fix_demand_map(matrix, {"F": 1, "C": 2, "Y": 3})
+    # 死格数 K:F=2(香港-1+北京-2)、C=3(北京-1+香港-1+北京-2)、Y=2(香港-1+北京-2)
+    stats = {"reach": {"F": 1, "C": 2, "Y": 3},
+             "dead_cells": {"F": 2, "C": 3, "Y": 2},
+             "apportion": web_app._apportion_prefill(
+                 {"F": 1, "C": 2, "Y": 3}, {"F": 2, "C": 3, "Y": 2})}
+    m = web_app._fix_demand_map(matrix, stats)
     assert set(m) == {"P1", "P3", "P4"}
     assert list(m["P1"]) == ["C"]
-    assert m["P1"]["C"] == {"kind": "占满", "candidates": 2}
+    assert m["P1"]["C"] == {"kind": "占满", "candidates": 2, "amount": 1, "k": 3}
     assert list(m["P3"]) == ["F", "C", "Y"]
-    assert m["P3"]["Y"] == {"kind": "空白", "candidates": 3}
+    assert m["P3"]["Y"] == {"kind": "空白", "candidates": 3, "amount": 2, "k": 2}
     assert m["P4"]["C"]["kind"] == "备注封死"
     assert m["P4"]["Y"]["kind"] == "备注封死"
-    assert m["P4"]["F"] == {"kind": "空白", "candidates": 1}
+    assert m["P4"]["F"] == {"kind": "空白", "candidates": 1, "amount": 1, "k": 2}
 
 
-def test_demand_prefill_matches_gap_guide_cell_by_cell(store):
-    """按需预填计数与缺口指引条逐格一致(同一计算,不新造数据)。"""
+def test_apportion_math_formula_and_ceiling():
+    """分摊数学:预填量=ceil(候选经过人数/K);129 人 13 个 Y 死格 -> 每格 10,
+    分摊总量(取整前)=129=未分人数;K=0 或无经过不摊量;无人未分全 0。"""
+    apportion = web_app._apportion_prefill(
+        {"F": 0, "C": 0, "Y": 129}, {"F": 0, "C": 0, "Y": 13})
+    assert apportion == {"F": 0, "C": 0, "Y": 10}
+    # 取整前总量 = 129(13 格 x 129/13),恰好=未分人数;取整后 130 >= 129
+    assert 13 * (129 / 13) == 129
+    assert 13 * apportion["Y"] >= 129
+    # 某舱位死格候选数=0 -> 该舱位不摊量
+    assert web_app._apportion_prefill(
+        {"F": 5, "C": 0, "Y": 3}, {"F": 0, "C": 2, "Y": 2}
+    ) == {"F": 0, "C": 0, "Y": 2}
+    # 无人未分(经过全 0)-> 全部不摊
+    assert web_app._apportion_prefill(
+        {"F": 0, "C": 0, "Y": 0}, {"F": 7, "C": 5, "Y": 6}
+    ) == {"F": 0, "C": 0, "Y": 0}
+    # 向上取整:4/6 -> 1、2/5 -> 1、1/7 -> 1、3/2 -> 2
+    assert web_app._apportion_prefill(
+        {"F": 1, "C": 2, "Y": 4}, {"F": 7, "C": 5, "Y": 6}
+    ) == {"F": 1, "C": 1, "Y": 1}
+
+
+def test_unassigned_reach_apportion_from_matrix(store):
+    """_unassigned_cabin_reach 传矩阵附分摊口径:K 与面板死格同一判定,
+    逐格值与向上取整对账;某人在某舱位死格候选=0 时该舱位不摊他的量。"""
     objects, _puts = store
     _install(objects)
     matrix = web_app._result_matrix(SID)
-    stats = web_app._unassigned_cabin_reach(SID)
+    stats = web_app._unassigned_cabin_reach(SID, matrix)
+    assert stats["dead_cells"] == {"F": 7, "C": 5, "Y": 6}
+    assert stats["apportion"] == {"F": 1, "C": 1, "Y": 1}
+    # 取整前总量 = 各舱位经过人数合计(4+2+1=7);经过为 0 的舱位摊 0
+    pre_ceil_total = sum(
+        stats["dead_cells"][c] * (stats["reach"][c] / stats["dead_cells"][c])
+        for c in ("F", "C", "Y")
+    )
+    assert pre_ceil_total == sum(stats["reach"].values()) == 7
+    zero = web_app._apportion_prefill(
+        {"F": 0, "C": 0, "Y": 0}, stats["dead_cells"])
+    assert zero == {"F": 0, "C": 0, "Y": 0}
+
+
+def test_demand_prefill_matches_gap_guide_cell_by_cell(store):
+    """候选经过计数与缺口指引条逐格一致;每格分摊量=ceil(经过/K),K=该舱位死格数。"""
+    objects, _puts = store
+    _install(objects)
+    matrix = web_app._result_matrix(SID)
+    stats = web_app._unassigned_cabin_reach(SID, matrix)
     assert stats is not None
     guide = web_app._gap_guide(SID, matrix, stats)
-    fix = web_app._fix_demand_map(matrix, stats["reach"])
+    fix = web_app._fix_demand_map(matrix, stats)
     name2pid = {r["name"]: r["pair_id"] for r in matrix["rows"]}
     seen = set()
     for gc in guide["cabins"]:
@@ -212,10 +266,15 @@ def test_demand_prefill_matches_gap_guide_cell_by_cell(store):
         for cabin in cabins:
             assert (pid, cabin) in seen
     assert sum(len(c) for c in fix.values()) == DEAD_CELL_COUNT
+    # 逐格分摊量与公式对账(同一舱位每格同值)
+    for cabins in fix.values():
+        for cabin, fd in cabins.items():
+            assert fd["k"] == stats["dead_cells"][cabin]
+            assert fd["amount"] == stats["apportion"][cabin]
 
 
 def test_panel_lists_only_dead_cell_plans_and_cabins(client, store):
-    """面板只列死格方案的死舱位,预填量与逐格标注和缺口指引同数。"""
+    """面板只列死格方案的死舱位;预填量=分摊量,行内标注「N 名候选经过 · 按 K 格分摊」。"""
     objects, _puts = store
     _install(objects)
     resp = client.get(f"/session/{SID}/matrix")
@@ -232,13 +291,12 @@ def test_panel_lists_only_dead_cell_plans_and_cabins(client, store):
     # 北京-2:C(备注封死,2 名)与 Y(占满,4 名),F 空白 1 名
     assert 'data-pid="PAIR-北京-2" data-cabin="C"' in panel
     assert 'data-pid="PAIR-北京-2" data-cabin="Y"' in panel
-    # 逐格计数与缺口指引一致:Y=4(可坐 Y 的待分 4 人)、C=2、F=1
-    assert panel.count('data-candidates="4"') == 6   # Y 死格 6 格
-    assert panel.count('data-candidates="2"') == 5   # C 死格 5 格
-    assert panel.count('data-candidates="1"') == 7   # F 死格 7 格
-    assert "4 名待分人员的候选经过此格" in panel
-    assert "2 名待分人员的候选经过此格" in panel
-    assert "1 名待分人员的候选经过此格" in panel
+    # 分摊预填量:Y=ceil(4/6)=1、C=ceil(2/5)=1、F=ceil(1/7)=1 -> 18 格全 1
+    assert panel.count('data-amount="1"') == DEAD_CELL_COUNT
+    # 逐格标注:N 名候选经过 · 按 K 格分摊(K=该舱位死格数)
+    assert "4 名候选经过 · 按 6 格分摊" in panel
+    assert "2 名候选经过 · 按 5 格分摊" in panel
+    assert "1 名候选经过 · 按 7 格分摊" in panel
     # 死因逐格标注
     assert "（占满）" in panel and "（备注封死）" in panel and "（空白）" in panel
 
@@ -291,71 +349,152 @@ def test_search_order_step2_adds_remark_restore(client, store, monkeypatch):
 
 
 def test_search_step3_supplements_then_refine(client, store, monkeypatch):
-    """第 3 步加全部死格按需补录;清零进精简轮:按量升序试撤,
-    撤后仍 0 则撤掉,最多 4 次求解。"""
+    """第 3 步加全部死格分摊补录;清零进精简轮:分摊量均为 1 时逐格直接
+    试撤(减半=0),撤后仍 0 则撤掉;6 分钟预算内不限次数,18 格全试探。"""
     objects, _puts = store
     _install(objects)
-    # step1=5, step2=3, step3=0 → 精简轮 4 次全 0
+    # step1=5, step2=3, step3=0 → 精简轮 18 次全 0
     calls = _fake_trial(
         monkeypatch,
-        [_trial(5), _trial(3), _trial(0)] + [_trial(0)] * 4,
+        [_trial(5), _trial(3), _trial(0)] + [_trial(0)] * 18,
     )
     data, seen = _run_search(client)
-    assert calls["n"] == 7
+    assert calls["n"] == 21
     result = data["result"]
     assert result["zeroed"] is True
-    assert result["solves"] == 7
-    # 第 3 步真跑文档:全部 18 个死格按需补录(现值+N)
+    assert result["solves"] == 21
+    # 第 3 步真跑文档:全部 18 个死格分摊补录(现值+分摊量)
     _c, resources_doc = calls["docs"][2]
     pairs = {p["id"]: p for p in resources_doc["resources"]["flight_pair"]}
     bj2_y = pairs["PAIR-北京-2"]["attrs"]["已预订团位"]["Y"]
-    assert bj2_y == 40 + 4  # 现值 40 + 4 名待分候选
+    assert bj2_y == 40 + 1  # 现值 40 + 分摊量 ceil(4/6)=1
     bj1_f = pairs["PAIR-北京-1"]["attrs"]["已预订团位"]["F"]
-    assert bj1_f == 1  # 空白现值视为 0 + 1 名待分候选
-    # 精简轮:4 次试撤全撤掉,全部是最小量(F=1,按方案名升序前 4 个)
+    assert bj1_f == 1  # 空白现值视为 0 + 分摊量 ceil(1/7)=1
+    # 精简轮:18 格逐格试撤全撤掉(预算内不限次数,不再 4 次封顶)
     removed = result["removed"]
-    assert len(removed) == 4
-    combo_sups = result["combo"]["supplements"]
-    assert len(combo_sups) == DEAD_CELL_COUNT - 4
-    kept_labels = {f"{s['name']} {s['cabin']}" for s in combo_sups}
-    removed_labels = {s["label"].rsplit(" 补录", 1)[0] for s in result["removed"]}
-    # 被撤的是 F 舱最小量项
-    assert all(label.endswith(" F") for label in removed_labels)
-    # 未轮到试撤的保留项带依据
-    why_text = json.dumps(result["items"], ensure_ascii=False)
-    assert "精简轮未轮到试撤(求解次数上限)" in why_text
+    assert len(removed) == DEAD_CELL_COUNT
+    assert result["combo"]["supplements"] == []
     assert "撤除后仍清零" in json.dumps(removed, ensure_ascii=False)
-    assert not (kept_labels & removed_labels)
+    # 进度轨迹里出现精简轮逐格消息
+    msgs = [s["progress"]["message"] for s in seen]
+    assert any("精简轮:撤除" in m for m in msgs)
+    assert any("精简轮结束" in m for m in msgs)
 
 
 def test_search_refine_keeps_when_removal_breaks(client, store, monkeypatch):
-    """精简轮撤后未分回升则保留并带依据。"""
+    """精简轮撤后未分回升则保留原量并带依据(量=1 时减半即撤除)。"""
     objects, _puts = store
     _install(objects)
-    # step1=5, step2=3, step3=0;精简第 1 撤 → 2(保留),其后 3 撤 → 0(撤掉)
+    # step1=5, step2=3, step3=0;精简第 1 格撤 → 2(保留),其后 17 撤 → 0(撤掉)
     calls = _fake_trial(
         monkeypatch,
-        [_trial(5), _trial(3), _trial(0), _trial(2)] + [_trial(0)] * 3,
+        [_trial(5), _trial(3), _trial(0), _trial(2)] + [_trial(0)] * 17,
     )
     data, seen = _run_search(client)
-    assert calls["n"] == 7
+    assert calls["n"] == 21
     result = data["result"]
     assert result["zeroed"] is True
-    assert len(result["removed"]) == 3
-    # 被保留的是量最小、方案名升序第 1 的 F 舱项(上海-2 F),
+    assert len(result["removed"]) == DEAD_CELL_COUNT - 1
+    # 被保留的是按量升序、方案名升序第 1 格(上海-2 C,分摊量 1),
     # 仍在最终组合里且带「试撤后未分回升,保留」依据
-    kept_keys = {(s["pid"], s["cabin"]) for s in result["combo"]["supplements"]}
-    assert ("PAIR-上海-2", "F") in kept_keys
-    f_item = next(i for i in result["items"]
-                  if i["label"].startswith("上海-2 F "))
-    assert "精简轮试撤后未分回升,保留" in f_item["why"]
-    # 撤掉的 3 项是其后 3 个 F 舱最小量项
-    assert all(s["label"].rsplit(" 补录", 1)[0].endswith(" F")
-               for s in result["removed"])
+    kept = result["combo"]["supplements"]
+    assert [(s["pid"], s["cabin"], s["amount"]) for s in kept] == [
+        ("PAIR-上海-2", "C", 1)]
+    c_item = next(i for i in result["items"]
+                  if i["label"].startswith("上海-2 C "))
+    assert "精简轮试撤后未分回升,保留" in c_item["why"]
+    assert "按 5 格分摊" in c_item["why"]
+
+
+def _refine_state(amount, *, trial, stage="half", queue=None):
+    """构造精简轮中途状态(单元测试 _minfix_advance 用)。"""
+    sup = {"pid": "P1", "name": "北京-1", "cabin": "Y", "kind": "占满",
+           "amount": amount, "candidates": 129, "k": 13}
+    queue_sups = [
+        {"pid": f"P{i}", "name": f"上海-{i}", "cabin": "Y", "kind": "空白",
+         "amount": amount, "candidates": 129, "k": 13}
+        for i in range(2, 2 + (queue or 0))
+    ]
+    return {"v": 1, "phase": "refine", "elapsed": 0.0, "solves": 3,
+            "supplements": [sup] + queue_sups, "kept": [sup] + queue_sups,
+            "queue": [], "probe": {"sup": sup, "trial": trial, "stage": stage},
+            "removed": [], "tried_kept": [], "halved": [], "refine_solves": 0,
+            "best": None, "history": []}
+
+
+def _outcome(unassigned):
+    return {"trial": _trial(unassigned), "seconds": 1.0, "timed_out": False}
+
+
+def test_refine_halve_then_remove_paths():
+    """精简轮逐格试探(单元):先减半——仍 0 采用减半量再试撤除;撤除仍 0
+    则撤掉;撤除破零保留减半量;减半破零保留原量(再减就破零即停)。"""
+    # 减半(10→5)仍 0:采用 5,下一试探=撤除(trial=0,stage=remove)
+    state = _refine_state(10, trial=5)
+    combo = web_app._minfix_phase_combo(state)
+    assert [(s["pid"], s["amount"]) for s in combo["supplements"]] == [("P1", 5)]
+    state, _prog, final = web_app._minfix_advance(state, _outcome(0))
+    assert final is None
+    assert state["kept"][0]["amount"] == 5
+    assert state["halved"] == [
+        {"pid": "P1", "cabin": "Y", "from": 10, "to": 5}]
+    assert state["probe"] == {"sup": state["supplements"][0],
+                              "trial": 0, "stage": "remove"}
+    # 撤除仍 0:撤掉(记原始量 10),队列空 -> 精简轮结束
+    state, _prog, final = web_app._minfix_advance(state, _outcome(0))
+    assert final is not None and final["zeroed"] is True
+    assert final["combo"]["supplements"] == []
+    assert final["removed"][0]["label"] == "北京-1 Y 补录 +10"
+    assert "撤除后仍清零" in final["removed"][0]["why"]
+    # 减半仍 0 但撤除破零:保留减半量 5,依据「保留减半量」
+    state = _refine_state(10, trial=5)
+    state, _p, _f = web_app._minfix_advance(state, _outcome(0))
+    state, _p, final = web_app._minfix_advance(state, _outcome(2))
+    assert final is not None and final["zeroed"] is True
+    kept = final["combo"]["supplements"]
+    assert [(s["pid"], s["amount"]) for s in kept] == [("P1", 5)]
+    item = next(i for i in final["items"] if i["label"].startswith("北京-1 Y "))
+    assert "精简轮 10→5 仍清零,撤除则未分回升,保留减半量" in item["why"]
+    assert final["removed"] == []
+    # 减半即破零:保留原量 10,依据「减半后未分回升,保留」
+    state = _refine_state(10, trial=5)
+    state, _p, final = web_app._minfix_advance(state, _outcome(3))
+    assert final is not None and final["zeroed"] is True
+    kept = final["combo"]["supplements"]
+    assert [(s["pid"], s["amount"]) for s in kept] == [("P1", 10)]
+    item = next(i for i in final["items"] if i["label"].startswith("北京-1 Y "))
+    assert "减半后未分回升,保留" in item["why"]
+
+
+def test_search_total_budget_during_refine_keeps_zeroed(client, store, monkeypatch):
+    """精简轮中途搜索预算用完:不真跑,直接给当前已清零组合(全部保留项)。"""
+    objects, _puts = store
+    _install(objects)
+    calls = _fake_trial(monkeypatch, [_trial(5), _trial(3), _trial(0)])
+    state = None
+    for _ in range(3):
+        resp = client.post(f"/session/{SID}/board/minimal-fix",
+                           json={"state": state})
+        data = resp.get_json()
+        assert data["done"] is False
+        state = data["state"]
+    assert state["phase"] == "refine"
+    # 累计求解秒数推到再一步墙钟即到顶(状态随请求往返,前端带回)
+    state["elapsed"] = web_app._MINFIX_TOTAL_BUDGET - web_app._MINFIX_WALL_BUDGET + 1
+    resp = client.post(f"/session/{SID}/board/minimal-fix",
+                       json={"state": state})
+    data = resp.get_json()
+    assert data["done"] is True
+    assert calls["n"] == 3  # 到顶请求没有再真跑
+    result = data["result"]
+    assert result["zeroed"] is True  # 当前保留组合即已清零组合
+    assert len(result["combo"]["supplements"]) == DEAD_CELL_COUNT
+    assert "总时长到上限" in result["note"]
+    assert "精简轮提前结束" in result["note"]
 
 
 def test_search_escalates_x15_when_step3_not_zero(client, store, monkeypatch):
-    """第 3 步未清零 → 按需量 x1.5 上探一轮;清零则给上探组合。"""
+    """第 3 步未清零 → 分摊量 x1.5 上探一轮;清零则给上探组合。"""
     objects, _puts = store
     _install(objects)
     calls = _fake_trial(monkeypatch, [_trial(5), _trial(3), _trial(2), _trial(0)])
@@ -365,9 +504,10 @@ def test_search_escalates_x15_when_step3_not_zero(client, store, monkeypatch):
     assert result["zeroed"] is True
     amounts = {(s["name"], s["cabin"]): s["amount"]
                for s in result["combo"]["supplements"]}
-    assert amounts[("北京-2", "Y")] == 6   # 4 x1.5
-    assert amounts[("北京-2", "C")] == 3   # 2 x1.5
-    assert amounts[("北京-2", "F")] == 2   # 1 x1.5(向上取整)
+    # 分摊量均为 1,x1.5 向上取整=2
+    assert amounts[("北京-2", "Y")] == 2
+    assert amounts[("北京-2", "C")] == 2
+    assert amounts[("北京-2", "F")] == 2
     assert "上探" in json.dumps(result["items"], ensure_ascii=False)
 
 

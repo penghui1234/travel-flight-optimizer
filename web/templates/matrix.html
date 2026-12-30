@@ -75,7 +75,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .fix-plan-input { width: 42px; padding: 3px 4px; border: 1px solid #cbd5e1;
         border-radius: 4px; font-size: 0.78rem; text-align: center; }
 .fix-plan-input:disabled { background: #f1f5f9; color: #94a3b8; }
-/* 按需预填:死舱位格下小字「N 名待分人员的候选经过此格」 */
+/* 按需预填(分摊口径):死舱位格下小字「N 名候选经过 · 按 K 格分摊」 */
 .fix-demand-note { display: block; font-size: 0.66rem; line-height: 1.2;
         color: #b91c1c; white-space: nowrap; }
 /* 最小修复(真跑求解):进度与组合清单 */
@@ -305,9 +305,9 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
   </div>
 </div>
 
-<!-- 一键修复选择面板(拍板 2026-12-31):批量预填入口,与死格点击同一弹窗组件。
-     严格边界:不做无确认直接重跑(选择后仍须点「确认并重跑」);状态机/求解器
-     不动;确认后走 board/adjust 同一校验同一写路径,不加新写路径。 -->
+<!-- 一键修复选择面板(拍板 2026-12-31 缺口-3,分摊口径):批量预填入口,与死格
+     点击同一弹窗组件。严格边界:不做无确认直接重跑(选择后仍须点「确认并重跑」);
+     状态机/求解器不动;确认后走 board/adjust 同一校验同一写路径,不加新写路径。 -->
 <div id="fixModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:90;align-items:center;justify-content:center" onclick="if(event.target===this)closeFixModal()">
   <div class="modal-card adjust-card">
     <div class="modal-title">一键修复</div>
@@ -326,7 +326,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         <span style="font-size:0.74rem;color:#94a3b8">选择即预填弹窗客座率字段；留空=保持当前 {{ current_ratio_pct }}%</span>
       </div>
       <div class="adjust-section">
-        <h4>方案联合补录（按需：只列有死格的方案，每行只给死舱位；预填量=该格「候选经过此格的待分人数」，与缺口指引条同一计算；补录=现值+预填量，数字可改）</h4>
+        <h4>方案联合补录（按需：只列有死格的方案，每行只给死舱位；预填量=分摊量——每个未分人员只需要一个座位，需求摊到他的候选格上（候选经过人数 ÷ 该舱位死格数，逐格向上取整），与缺口指引条同一计算；补录=现值+预填量，数字可改）</h4>
         {% if fix_demand %}
         <table class="adjust-table">
           <thead>
@@ -351,8 +351,9 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
                          data-pid="{{ fp.id }}" data-cabin="{{ cabin }}"
                          data-current="{{ resv.get(cabin) if resv.get(cabin) is not none else '' }}"
                          data-candidates="{{ cell.candidates }}"
+                         data-amount="{{ cell.amount }}"
                          disabled><span class="dirty-hint"></span>
-                  <span class="fix-demand-note">{{ cell.candidates }} 名待分人员的候选经过此格</span>
+                  <span class="fix-demand-note">{{ cell.candidates }} 名候选经过 · 按 {{ cell.k }} 格分摊</span>
                 </label>
                 {% endif %}
                 {% endfor %}
@@ -376,7 +377,8 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         <h4>最小修复（真跑求解）</h4>
         <p style="font-size:0.74rem;color:#94a3b8">
           按序真跑完整求解找最小修复组合：第 1 步只客座率 100%；未清零加备注全恢复；
-          仍未清零加全部死格按需补录并精简；必要时按需量 x1.5 上探。每步最多 25 秒，
+          仍未清零加全部死格分摊补录（起始量已接近最小）并精简——逐格先减半、仍 0
+          再撤除，直到再减就破零或预算用完；必要时按需量 x1.5 上探。每步最多 25 秒，
           总时长约 6 分钟封顶。搜索只读，不写任何数据；搜出组合预填进调整弹窗后，
           仍由你点「确认并重跑」生效。
         </p>
@@ -395,7 +397,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
   </div>
 </div>
 
-<!-- 一键修复按需预填量(只含死格;与缺口指引条同一计算,服务端实时算) -->
+<!-- 一键修复按需预填量(只含死格;分摊口径,与缺口指引条同一计算,服务端实时算) -->
 <script id="fixDemand" type="application/json">{{ (fix_demand or {}) | tojson }}</script>
 
 <!-- 已确认资源原文(弹窗提交时按机位编辑合并后整体回写,与资源确认页同一口径) -->
@@ -587,10 +589,10 @@ function submitAdjust() {
   document.getElementById('adjustForm').submit();
 }
 
-/* ── 一键修复(拍板 2026-12-31 按需版):批量预填入口,与死格点击同一弹窗组件 ──
+/* ── 一键修复(拍板 2026-12-31 按需版,分摊口径):批量预填入口,与死格点击同一弹窗组件 ──
    规则杠杆客座率快捷档/方案多选按需补录(只列死格方案的死舱位,预填量=
-   该格候选经过此格的待分人数,与缺口指引条同一计算;补录=现值+预填量,
-   数字可改)/备注恢复(清空全部备注帽);确认并重跑把选择预填进调整弹窗
+   分摊量(候选经过人数/该舱位死格数,逐格向上取整),与缺口指引条同一
+   计算;补录=现值+预填量,数字可改)/备注恢复(清空全部备注帽);确认并重跑把选择预填进调整弹窗
    后走 submitAdjust 同一校验同一 POST /board/adjust,不加新写路径;
    一项都不选时不许直接重跑。 */
 const FIX_DEMAND = (function () {
@@ -645,8 +647,8 @@ document.querySelectorAll('#fixModal .fix-ratio-pick').forEach(function (btn) {
     refreshFixMarks();
   });
 });
-/* 勾选方案:死舱位预填按需量(候选经过此格的待分人数,服务端给值,
-   数字可改);取消勾选清空停用 */
+/* 勾选方案:死舱位预填分摊量(amount=候选经过人数/该舱位死格数向上取整,
+   服务端给值,数字可改);取消勾选清空停用 */
 document.querySelectorAll('#fixModal .fix-plan-check').forEach(function (cb) {
   cb.addEventListener('change', function () {
     const pid = cb.getAttribute('data-pid');
@@ -654,7 +656,7 @@ document.querySelectorAll('#fixModal .fix-plan-check').forEach(function (cb) {
     document.querySelectorAll('#fixModal .fix-plan-input[data-pid="' + pid + '"]').forEach(function (inp) {
       const cell = demand[inp.getAttribute('data-cabin')];
       inp.disabled = !cb.checked;
-      inp.value = (cb.checked && cell) ? cell.candidates : '';
+      inp.value = (cb.checked && cell) ? cell.amount : '';
     });
     refreshFixMarks();
   });
