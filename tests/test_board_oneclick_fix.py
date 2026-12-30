@@ -7,9 +7,10 @@
   每次打开恢复初始(不勾不填无标记);两个入口同一弹窗组件同一提交回路;
 - 一键修复面板:位置在「调整机位」旁;居中弹窗规范(遮罩点关/取消在左
   主按钮在右);规则杠杆客座率快捷档 90/95/100+自定义;方案联合补录
-  按需版(拍板 2026-12-31):只列有死格的方案、每行只给死舱位预填框、
-  预填量=该格候选经过此格的待分人数(与缺口指引条同一计算)、
-  补录=现值+预填量,数字可改;备注恢复开关=清空全部备注剩余公务舱;
+  按需版(拍板 2026-12-31 缺口-3,分摊口径):只列有死格的方案、每行
+  只给死舱位预填框、预填量=分摊量(候选经过人数/该舱位死格数,逐格
+  向上取整,与缺口指引条同一计算)、补录=现值+预填量,数字可改;
+  备注恢复开关=清空全部备注剩余公务舱;
   确认并重跑走 submitAdjust 同一校验同一 POST /board/adjust,不加新
   写路径;一项都不选不许直接重跑;
 - 服务端建议量:matrix["suggest"] 覆盖全部方案,与死格预填同一口径;
@@ -204,24 +205,41 @@ def test_fix_suggest_payload_all_pairs(client, store):
 
 
 def test_fix_demand_json_rendered_for_panel(client, store):
-    """面板拿到按需预填量 JSON(只含死格,与缺口指引同一计算)。"""
+    """面板拿到按需预填量 JSON(只含死格,含分摊量/死格数,与缺口指引同一计算)。"""
     html = _board_html(client, store)
     assert 'id="fixDemand" type="application/json"' in html
     assert '"candidates"' in html and '"kind"' in html
+    assert '"amount"' in html and '"k"' in html
 
 
 # ── 一键修复接线(同一弹窗组件同一写路径) ──────────────────────────────────
 
 
 def test_fix_prefill_wiring(client, store):
-    """勾选预填(服务端给值/数字可改/取消勾选清空停用)、快捷档写入客座率。"""
+    """勾选预填(服务端给分摊量/数字可改/取消勾选清空停用)、快捷档写入客座率。"""
     html = _board_html(client, store)
     assert "FIX_DEMAND[pid]" in html
-    assert "cell.candidates" in html
+    assert "cell.amount" in html
     assert "cb.addEventListener('change'" in html
     assert "inp.disabled = !cb.checked" in html
     assert "btn.addEventListener('click'" in html
     assert "document.getElementById('fixRatio').value = btn.getAttribute('data-ratio')" in html
+
+
+def test_fix_demand_map_no_unassigned_amounts_zero(store):
+    """无人未分路径:无未分人员(stats=None)时,死格行仍列出但分摊量=0。"""
+    _install_solved_session(store)
+    matrix = web_app._result_matrix(SID)
+    assert matrix is not None
+    stats = web_app._unassigned_cabin_reach(SID, matrix)
+    # 无未分人员或全缺失职级规则:stats 为 None 或经过全 0,分摊量一律 0
+    m = web_app._fix_demand_map(matrix, stats)
+    assert m  # 死格仍列出
+    for cabins in m.values():
+        for cell in cabins.values():
+            assert cell["amount"] == 0
+            assert cell["candidates"] == 0
+            assert cell["k"] > 0
 
 
 def test_fix_confirm_goes_through_same_submit_path(client, store):

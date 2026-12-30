@@ -1879,14 +1879,15 @@ def _matrix_bottleneck_cells(matrix, cabin, candidates):
     return cells
 
 
-def _unassigned_cabin_reach(sid):
+def _unassigned_cabin_reach(sid, matrix=None):
     """待分人员按可坐舱位的需求/经过计数(缺口指引与按需预填同一计算)。
 
     需求=resolve_cabin(人员职级规则的可乘坐舱位,可降不可升),经过=
     可坐舱位含该舱位的待分人员数(候选=全部方案对 x 可坐舱位,每人
     在每个方案上都有该舱位候选格,故计数只随舱位变)。数据全部实时
     读当前任务 solution.csv 与 resources.json;无未分人员或任务文档
-    缺失返回 None。
+    缺失返回 None。传入矩阵时附分摊口径:dead_cells=该舱位死格数
+    (与面板死格同一判定),apportion=逐格分摊预填量。
     """
     unassigned = _load_unassigned_rows(sid)
     if not unassigned:
@@ -1906,7 +1907,12 @@ def _unassigned_cabin_reach(sid):
         demand[need["demand"]] += 1
         for cabin in need["allowed"]:
             reach[cabin] += 1
-    return {"demand": demand, "reach": reach, "unknown": unknown}
+    result = {"demand": demand, "reach": reach, "unknown": unknown}
+    if matrix is not None:
+        dead = _matrix_dead_cell_counts(matrix)
+        result["dead_cells"] = dead
+        result["apportion"] = _apportion_prefill(reach, dead)
+    return result
 
 
 def _gap_guide(sid, matrix, stats=None):
@@ -1937,50 +1943,90 @@ def _gap_guide(sid, matrix, stats=None):
             "total": sum(demand.values()) + unknown}
 
 
-# ── 一键修复:按需缺口预填(拍板 2026-12-31) ─────────────────────────────
+# ── 一键修复:按需缺口预填(分摊口径,拍板 2026-12-31 缺口-3) ─────────────
 # 方案联合补录改为按需:只列有死格(占满/备注封死/空白/整案不可用)的方案,
-# 每行只给死舱位的预填框;预填量=该格「候选经过此格的待分人数」真实计数,
-# 与缺口指引条同一计算(_unassigned_cabin_reach + 39 格同一套机位生死),
-# 不新造数据。格子生死口径与 _matrix_bottleneck_cells 一致。
+# 每行只给死舱位的预填框;预填量=分摊量:每个未分人员只需要一个座位,
+# 需求摊到他的候选格上——该格 Σ_人(1/该人在该舱位的死格候选数),逐格
+# 向上取整(同一舱位内每个待分人员的死格候选=该舱位全部死格,故每格
+# 取整前=候选经过人数/该舱位死格数,分摊总量取整前=各舱位经过人数合计)。
+# 候选经过计数/死格判定与缺口指引条同一计算(_unassigned_cabin_reach +
+# 39 格同一套机位生死),不新造数据;某人在某舱位死格候选数=0(或无待分
+# 经过)时该舱位不摊量。格子生死口径与 _matrix_bottleneck_cells 一致。
 _FIX_DEAD_KIND = {"full": "占满", "blank": "空白",
                   "remark0": "备注封死", "remark_full": "备注封死"}
 
 
-def _fix_demand_rows(matrix, reach):
-    """方案联合补录的死格行:只列有死格的方案,每行只给死舱位。
-
-    reach: {cabin: N} 该舱位「候选经过此格的待分人数」;每格带
-    {cabin, kind, candidates}。矩阵占位(异常/旧格式)时返回 []。
-    """
-    rows = []
+def _matrix_dead_cell_counts(matrix):
+    """每舱位死格数(K):占满/备注封死/空白/整案不可用,与面板死格同一判定。"""
+    dead = {cabin: 0 for cabin in _MATRIX_CABINS}
     for row in (matrix or {}).get("rows", []):
-        cells = []
         if row.get("all_blank"):
             for cabin in _MATRIX_CABINS:
-                cells.append({"cabin": cabin, "kind": "空白",
-                              "candidates": reach.get(cabin, 0)})
+                dead[cabin] += 1
+            continue
+        for cabin in _MATRIX_CABINS:
+            cell = (row.get("cells") or {}).get(cabin) or {}
+            if cell.get("status") in _FIX_DEAD_KIND:
+                dead[cabin] += 1
+    return dead
+
+
+def _apportion_prefill(reach, dead):
+    """逐格分摊预填量:该格 Σ_人(1/该人在该舱位死格候选数),向上取整。
+
+    某舱位死格数=0 或没有待分人员经过时该舱位不摊量(0)。
+    """
+    return {
+        cabin: (math.ceil(reach.get(cabin, 0) / dead[cabin])
+                if dead.get(cabin) and reach.get(cabin) else 0)
+        for cabin in _MATRIX_CABINS
+    }
+
+
+def _fix_demand_rows(matrix, stats):
+    """方案联合补录的死格行:只列有死格的方案,每行只给死舱位。
+
+    stats: _unassigned_cabin_reach(sid, matrix) 结果;每格带
+    {cabin, kind, candidates(候选经过人数 N), amount(分摊预填量),
+    k(该舱位死格数)}。矩阵占位(异常/旧格式)时返回 []。
+    """
+    stats = stats or {}
+    reach = stats.get("reach") or {}
+    apportion = stats.get("apportion") or {}
+    dead = stats.get("dead_cells") or {}
+    rows = []
+    for row in (matrix or {}).get("rows", []):
+        kinds = {}
+        if row.get("all_blank"):
+            kinds = {cabin: "空白" for cabin in _MATRIX_CABINS}
         else:
             for cabin in _MATRIX_CABINS:
                 cell = (row.get("cells") or {}).get(cabin) or {}
                 kind = _FIX_DEAD_KIND.get(cell.get("status"))
-                if kind is None:  # 活格不给预填框
-                    continue
-                cells.append({"cabin": cabin, "kind": kind,
-                              "candidates": reach.get(cabin, 0)})
+                if kind is not None:  # 活格不给预填框
+                    kinds[cabin] = kind
+        cells = [
+            {"cabin": cabin, "kind": kind,
+             "candidates": reach.get(cabin, 0),
+             "amount": apportion.get(cabin, 0),
+             "k": dead.get(cabin, 0)}
+            for cabin, kind in kinds.items()
+        ]
         if cells:
             rows.append({"pair_id": row["pair_id"], "name": row["name"],
                          "cells": cells})
     return rows
 
 
-def _fix_demand_map(matrix, reach):
-    """_fix_demand_rows 的字典形态:{方案ID: {舱位: {kind, candidates}}}。"""
+def _fix_demand_map(matrix, stats):
+    """_fix_demand_rows 的字典形态:{方案ID: {舱位: {kind, candidates, amount, k}}}。"""
     return {
         row["pair_id"]: {
-            c["cabin"]: {"kind": c["kind"], "candidates": c["candidates"]}
+            c["cabin"]: {"kind": c["kind"], "candidates": c["candidates"],
+                         "amount": c["amount"], "k": c["k"]}
             for c in row["cells"]
         }
-        for row in _fix_demand_rows(matrix, reach)
+        for row in _fix_demand_rows(matrix, stats)
     }
 
 
@@ -2195,16 +2241,15 @@ def matrix_board(sid):
     fix_demand = None
     if solve_result.get("status") != "INFEASIBLE":
         board_summary = _board_summary_counts(sid)
-        # 待分需求/候选经过计数:缺口指引条与按需预填同源,只算一次
-        stats = _unassigned_cabin_reach(sid) if matrix else None
+        # 待分需求/候选经过计数/分摊预填:缺口指引条与按需预填同源,只算一次
+        stats = _unassigned_cabin_reach(sid, matrix) if matrix else None
         # 缺口指引条:按舱位汇总待分需求+每舱位瓶颈格(实时读任务文档,
         # 与矩阵同一套机位口径);无未分人员时不显示
         gap_guide = _gap_guide(sid, matrix, stats)
-        # 一键修复方案联合补录(按需预填):只列有死格的方案,每行只给
-        # 死舱位,预填量=该格候选经过此格的待分人数(与缺口指引同一计算)
+        # 一键修复方案联合补录(按需预填,分摊口径):只列有死格的方案,每行
+        # 只给死舱位,预填量=分摊量(候选经过人数/该舱位死格数,逐格向上取整)
         if can_decide and matrix:
-            reach = (stats or {}).get("reach") or {}
-            fix_demand = _fix_demand_map(matrix, reach)
+            fix_demand = _fix_demand_map(matrix, stats)
     prev_summary = _prev_board_summary(sid)
     return render_template("matrix.html", sid=sid, result=solve_result,
                            matrix=matrix, can_decide=can_decide,
@@ -2412,15 +2457,19 @@ def board_adjust(sid):
     return redirect(url_for("matrix_board", sid=sid))
 
 
-# ── 最小修复(真跑求解,拍板 2026-12-31) ─────────────────────────────────
+# ── 最小修复(真跑求解,拍板 2026-12-31 缺口-3 修搜索) ───────────────────
 # 一键修复面板内的纯内存搜索:按序真跑完整求解找最小修复组合——
 # 第 1 步只客座率 100%,清零(未分=0 且阶段一证到最优)则停;
 # 第 2 步加备注全恢复(与面板开关同一语义:删全部备注剩余公务舱);
-# 第 3 步加全部死格按需补录(与面板改动 1 同一数据源同一语义:已预订
-# 团位现值+N);清零则进精简轮(补录项按量从小到大逐个试撤,撤后仍 0
-# 则撤掉,精简轮最多 4 次求解);第 3 步未清零则按需量 x1.5 上探一轮,
-# 仍不清零报告当前最优组合与剩余未分。某步未在墙钟内证到阶段一最优
-# 按「未清零」继续加码(安全方向)。
+# 第 3 步加全部死格分摊补录(与面板改动 1 同一数据源同一分摊口径:
+# 已预订团位现值+分摊量,起始点已接近最小),未清零时再跑「不带备注
+# 杠杆」的同一补录组合——两路都跑取更优(未分更低一路,持平取不带);
+# 清零则进精简轮:补录项按量从小到大逐格先减半、仍 0 再撤除,直到再减
+# 就破零或搜索预算用完;备注全恢复一路允许逐方案试保留备注帽(撤备注
+# 恢复,按需,而非全删或全留);两路都未清零则进上探轮:从更优路出发,
+# 逐档对经过人数大的格 x1.5 加量(至少 +1),清零进精简轮,直到清零或
+# 总时长 6 分钟封顶,到顶报告当前最优组合与剩余未分。某步未在墙钟内
+# 证到阶段一最优按「未清零」继续加码(安全方向)。
 # 严格边界:不写 resources.json、不存快照、不触发状态机;搜索状态
 # (阶段/当前组合/当前最优/累计求解秒数)作为 JSON 随每次请求往返,
 # 服务端不落任何数据;前端停止请求即停止搜索(取消仅停止前端轮询)。
@@ -2434,7 +2483,6 @@ _MINFIX_STAGE1_LIMIT = float(os.environ.get("MINFIX_STAGE1_LIMIT_SEC", "18"))
 _MINFIX_STAGE23_LIMIT = float(os.environ.get("MINFIX_STAGE23_LIMIT_SEC", "1"))
 _MINFIX_WALL_BUDGET = float(os.environ.get("MINFIX_WALL_BUDGET_SEC", "25"))
 _MINFIX_TOTAL_BUDGET = float(os.environ.get("MINFIX_TOTAL_BUDGET_SEC", "360"))
-_MINFIX_REFINE_MAX_SOLVES = int(os.environ.get("MINFIX_REFINE_MAX_SOLVES", "4"))
 _MINFIX_ESCALATE_FACTOR = 1.5
 _MINFIX_STAGE_LOCK = threading.Lock()
 # 单任务同一时刻仅一轮搜索:内存守卫,每次请求续约 40s,前端取消/停止
@@ -2444,9 +2492,10 @@ _MINFIX_ACTIVE_TTL = 40.0
 _MINFIX_PHASE_LABELS = {
     "step1": "第 1 步:仅客座率 100%",
     "step2": "第 2 步:加备注全恢复",
-    "step3": "第 3 步:加全部死格按需补录",
+    "step3": "第 3 步:全部死格分摊补录(含备注全恢复)",
+    "step3_noremark": "第 3 步:全部死格分摊补录(不含备注杠杆)",
     "refine": "精简轮",
-    "escalate": "上探轮(按需量 x1.5)",
+    "escalate": "上探轮(经过人数大的格优先加量)",
 }
 
 
@@ -2548,7 +2597,10 @@ def _minfix_trial_docs(docs, combo):
     payload = resources_doc.get("resources", resources_doc) or {}
     pairs = payload.get("flight_pair", []) or []
     if combo.get("remark_restore"):
+        keep = {str(pid) for pid in (combo.get("remark_keep") or [])}
         for pair in pairs:
+            if str(pair.get("id")) in keep:  # 按需:该方案备注帽保留不恢复
+                continue
             attrs = pair.get("attrs") or {}
             attrs.pop("备注剩余公务舱", None)
     by_id = {str(p.get("id")): p for p in pairs}
@@ -2610,51 +2662,143 @@ def _minfix_un_text(un, note=""):
 
 
 def _minfix_phase_combo(state):
-    """当前阶段要真跑的组合(第 1 步只客座率,其后逐步加码)。"""
+    """当前阶段要真跑的组合(第 1 步只客座率,其后逐步加码;精简轮叠在途试探)。
+
+    remark_restore:第 1 步 False、第 2 步与第 3 步含备注路 True、不含备注路
+    False、上探/精简轮取两路比选后的 branch;remark_keep=逐方案保留的备注帽
+    (撤备注恢复,按需)。上探轮补录量取工作清单(逐档加量后的当前量)。
+    """
     phase = state["phase"]
-    combo = {"ratio": 100, "remark_restore": phase != "step1", "supplements": []}
+    branch = state.get("branch") or {}
+    combo = {"ratio": 100,
+             "remark_restore": branch.get("remark_restore", phase != "step1"),
+             "remark_keep": list(state.get("remark_keep") or []),
+             "supplements": []}
     if phase == "step3":
+        combo["remark_restore"] = True
         combo["supplements"] = list(state["supplements"])
-    elif phase == "refine":
-        kept = list(state["kept"] or [])
-        if state["queue"]:
-            trying = state["queue"][0]
-            kept = [s for s in kept if not _minfix_same_sup(s, trying)]
-        combo["supplements"] = kept
+    elif phase == "step3_noremark":
+        combo["remark_restore"] = False
+        combo["supplements"] = list(state["supplements"])
     elif phase == "escalate":
-        combo["supplements"] = [
-            {**s, "amount": int(math.ceil(s["amount"] * _MINFIX_ESCALATE_FACTOR)),
-             "scaled": True}
-            for s in state["supplements"]
-        ]
+        combo["supplements"] = list(state.get("work") or state["supplements"])
+    elif phase == "refine":
+        # 当前保留组合叠加在途试探:减半=换上试探量,撤除(trial=0)=拿掉,
+        # 备注帽试探=该方案加入保留集(不删帽)
+        kept = list(state["kept"] or [])
+        probe = state.get("probe")
+        if probe and probe.get("type") == "remark":
+            combo["remark_keep"] = sorted(
+                set(combo["remark_keep"]) | {probe["pid"]})
+        elif probe:
+            kept = [s for s in kept if not _minfix_same_sup(s, probe["sup"])]
+            if probe["trial"] > 0:
+                kept.append({**probe["sup"], "amount": probe["trial"]})
+        combo["supplements"] = kept
     return combo
 
 
-def _minfix_initial_state(sid):
-    """新一轮搜索:全部死格按需补录项(与面板改动 1 同一数据源)。
+def _minfix_escalate_bump(supplements, tier_idx):
+    """上探一档:经过人数第 tier_idx 档(从大到小)的格 x1.5 加量(至少 +1)。
 
-    补录量=该格「候选经过此格的待分人数」真实计数;计数为 0 的死格
-    没有待分人员经过,补了也没用,不进搜索项。矩阵占位返回 None。
+    逐格上探不等于统一 x1.5:每档只加经过人数最大的一档格,其余不动,
+    档序循环(先大经过人数,轮完再回到最大档)。返回 (新清单, 下一档索引)。
+    """
+    tiers = sorted({s.get("candidates", s["amount"]) for s in supplements},
+                   reverse=True)
+    if not tiers:
+        return list(supplements), 0
+    tier = tiers[tier_idx % len(tiers)]
+    bumped = [
+        {**s,
+         "amount": max(int(math.ceil(s["amount"] * _MINFIX_ESCALATE_FACTOR)),
+                       s["amount"] + 1),
+         "scaled": True}
+        if s.get("candidates", s["amount"]) == tier else dict(s)
+        for s in supplements
+    ]
+    return bumped, (tier_idx + 1) % len(tiers)
+
+
+def _minfix_next_probe(state):
+    """精简轮下一试探:先补录格(按量升序,先试减半,量=1 减半=0 即撤除),
+    补录格探完后逐方案试保留备注帽(仅备注全恢复路,按需撤备注恢复)。
+
+    试探组合由 _minfix_phase_combo 按 probe 叠加;结果为 0 再试撤除
+    (stage=remove),破零则保留当前量并出队下一格。
+    """
+    if state["queue"]:
+        sup = state["queue"].pop(0)
+        return {"type": "sup", "sup": sup,
+                "trial": sup["amount"] // 2, "stage": "half"}
+    branch = state.get("branch") or {}
+    if branch.get("remark_restore"):
+        probed = set(state.get("remark_probed") or [])
+        for rp in state.get("remark_pairs") or []:
+            if rp["pid"] not in probed:
+                state.setdefault("remark_probed", []).append(rp["pid"])
+                return {"type": "remark", "pid": rp["pid"], "name": rp["name"]}
+    return None
+
+
+def _minfix_enter_refine(state, step_msg, combo):
+    """某组合清零后进精简轮:补录项按量升序逐格先减半再撤除,其后逐方案
+    试保留备注帽(撤备注恢复);无试探项(无补录且无帽可保留)直接收尾。"""
+    kept = list(state.get("work") or state["supplements"])
+    state["kept"] = kept
+    state["queue"] = sorted(
+        kept, key=lambda s: (s["amount"], s["name"], s["cabin"]))
+    state["phase"] = "refine"
+    state["probe"] = _minfix_next_probe(state)
+    if state["probe"] is None:
+        return state, _minfix_progress(state, f"{step_msg},已清零"), \
+            _minfix_final(state, zeroed=True, combo=combo)
+    return state, _minfix_progress(
+        state,
+        f"{step_msg},已清零;进入精简轮(按量从小到大逐格先减半、"
+        "仍 0 再撤除,备注帽逐方案试保留,直到再减就破零或搜索预算用完)"), None
+
+
+def _minfix_initial_state(sid):
+    """新一轮搜索:全部死格按需补录项(与面板改动 1 同一数据源同一分摊口径)。
+
+    补录量=分摊预填量(候选经过人数/该舱位死格数,逐格向上取整);分摊量
+    为 0 的死格没有待分人员分摊经过,补了也没用,不进搜索项。矩阵占位
+    返回 None。
     """
     matrix = _result_matrix(sid)
     if not matrix:
         return None
-    stats = _unassigned_cabin_reach(sid)
-    reach = (stats or {}).get("reach") or {}
+    stats = _unassigned_cabin_reach(sid, matrix)
     supplements = []
-    for row in _fix_demand_rows(matrix, reach):
+    for row in _fix_demand_rows(matrix, stats):
         for cell in row["cells"]:
-            if cell["candidates"] <= 0:
+            if cell["amount"] <= 0:
                 continue
             supplements.append({
                 "pid": row["pair_id"], "name": row["name"],
                 "cabin": cell["cabin"], "kind": cell["kind"],
-                "amount": cell["candidates"], "candidates": cell["candidates"],
+                "amount": cell["amount"], "candidates": cell["candidates"],
+                "k": cell["k"],
             })
+    # 备注帽方案清单(精简轮逐方案试保留用):与面板开关同一数据
+    docs = _session_docs(sid) or {}
+    payload = docs.get("resources") or {}
+    pairs = (payload.get("resources", payload)).get("flight_pair", []) or []
+    name_by_pid = {r["pair_id"]: r["name"] for r in matrix.get("rows", [])}
+    remark_pairs = [
+        {"pid": str(p.get("id")),
+         "name": name_by_pid.get(str(p.get("id")), str(p.get("id")))}
+        for p in pairs
+        if (p.get("attrs") or {}).get("备注剩余公务舱") is not None
+    ]
     return {"v": 1, "phase": "step1", "elapsed": 0.0, "solves": 0,
             "supplements": supplements, "kept": None, "queue": [],
-            "removed": [], "tried_kept": [], "refine_solves": 0,
-            "best": None, "history": []}
+            "probe": None, "branch": None, "remark_keep": [],
+            "remark_pairs": remark_pairs, "remark_probed": [],
+            "work": None, "esc_tier_idx": 0,
+            "removed": [], "tried_kept": [], "halved": [],
+            "refine_solves": 0, "best": None, "history": []}
 
 
 def _minfix_zeroed(trial, timed_out):
@@ -2689,19 +2833,51 @@ def _minfix_final(state, *, zeroed, combo, note=None):
                    f"{_minfix_un_text(h['unassigned'], h['note'])},需要继续加码")
         else:
             why = "加码杠杆"
-        items.append({"label": "备注全恢复(清空全部备注剩余公务舱)", "why": why})
-    tried_kept = {(str(s["pid"]), s["cabin"]) for s in state.get("tried_kept", [])}
+        kept_caps = combo.get("remark_keep") or []
+        if kept_caps:
+            items.append({"label": "备注恢复(清空其余备注剩余公务舱)",
+                          "why": why})
+            names = {rp["pid"]: rp["name"]
+                     for rp in state.get("remark_pairs") or []}
+            for pid in kept_caps:
+                items.append({
+                    "label": f"{names.get(pid, pid)} 备注帽保留(不恢复)",
+                    "why": "精简轮试保留后仍清零,按需保留",
+                })
+        else:
+            items.append({"label": "备注全恢复(清空全部备注剩余公务舱)",
+                          "why": why})
+    elif (state.get("branch") or {}).get("remark_restore") is False:
+        # 两路试跑后取不带备注杠杆一路(第 3 步两路证据见搜索历史)
+        h_with = hist.get("step3")
+        h_without = hist.get("step3_noremark")
+        why = "两路试跑取更优:不含备注杠杆"
+        if h_with and h_without:
+            why = (f"两路试跑:含备注全恢复 → "
+                   f"{_minfix_un_text(h_with['unassigned'], h_with['note'])},"
+                   f"不含备注杠杆 → "
+                   f"{_minfix_un_text(h_without['unassigned'], h_without['note'])},"
+                   "取更优一路")
+        items.append({"label": "不携带备注杠杆(保留全部备注帽)", "why": why})
+    tried_kept = {(str(s["pid"]), s["cabin"]): s
+                  for s in state.get("tried_kept", [])}
+    halved = {(str(h["pid"]), h["cabin"]): h for h in state.get("halved", [])}
     removed_keys = {(str(s["pid"]), s["cabin"]) for s in state["removed"]}
     for sup in combo.get("supplements", []):
-        why = (f"{sup.get('candidates', sup['amount'])} 名待分人员的候选经过此格"
-               f"(死格:{sup['kind']})")
+        why = (f"{sup.get('candidates', sup['amount'])} 名候选经过 · "
+               f"按 {sup.get('k', '?')} 格分摊(死格:{sup['kind']})")
         if sup.get("scaled"):
             why += f";按需量 x{_MINFIX_ESCALATE_FACTOR} 上探"
         key = (str(sup["pid"]), sup["cabin"])
-        if key in tried_kept:
-            why += ";精简轮试撤后未分回升,保留"
+        kept_why = tried_kept.get(key)
+        h = halved.get(key)
+        if h and key not in removed_keys:
+            why += (f";精简轮 {h['from']}→{h['to']} 仍清零,"
+                    "撤除则未分回升,保留减半量")
+        elif kept_why:
+            why += f";{kept_why['why']}"
         elif state["refine_solves"] and key not in removed_keys:
-            why += ";精简轮未轮到试撤(求解次数上限)"
+            why += ";精简轮未轮到试探(搜索预算用完)"
         items.append({
             "label": f"{sup['name']} {sup['cabin']} 已预订团位补录 +{sup['amount']}",
             "why": why,
@@ -2784,60 +2960,110 @@ def _minfix_advance(state, outcome):
             state, f"{step_msg},继续加码:全部死格按需补录"), None
     if phase == "step3":
         if zeroed:
-            kept = list(state["supplements"])
-            state["kept"] = kept
-            if not kept:
-                return state, _minfix_progress(state, f"{step_msg},已清零"), \
-                    _minfix_final(state, zeroed=True, combo=combo)
-            state["queue"] = sorted(
-                kept, key=lambda s: (s["amount"], s["name"], s["cabin"]))
-            state["phase"] = "refine"
-            return state, _minfix_progress(
-                state,
-                f"{step_msg},已清零;进入精简轮(按量从小到大试撤,"
-                f"最多 {_MINFIX_REFINE_MAX_SOLVES} 次求解)"), None
-        if not state["supplements"]:
-            best = state["best"]
-            return state, _minfix_progress(
-                state, f"{step_msg};无补录项可上探,给出当前最优组合"), \
-                _minfix_final(state, zeroed=False,
-                              combo=best["combo"] if best else combo,
-                              note="无补录项可上探,已到加码尽头")
+            state["branch"] = {"remark_restore": True}
+            return _minfix_enter_refine(state, step_msg, combo)
+        # 未清零:必须再试「不带备注杠杆」的同一补录组合(两路都跑取更优)
+        state["phase"] = "step3_noremark"
+        return state, _minfix_progress(
+            state, f"{step_msg},试不带备注杠杆的同一补录组合"), None
+    if phase == "step3_noremark":
+        if zeroed:
+            state["branch"] = {"remark_restore": False}
+            return _minfix_enter_refine(state, step_msg, combo)
+        # 两路都未清零:取未分更低一路(持平取不带)进上探轮
+        h_with = next((h for h in reversed(state["history"])
+                       if h["phase"] == "step3"), None)
+        with_un = h_with["unassigned"] if h_with else None
+        if with_un is not None and (un is None or with_un < un):
+            state["branch"] = {"remark_restore": True}
+            better = f"含备注全恢复一路更优(未分 {with_un} vs {un})"
+        else:
+            state["branch"] = {"remark_restore": False}
+            better = (f"不含备注杠杆一路更优(未分 {un} vs {with_un})"
+                      if with_un is not None else "两路均未跑出人数,取不含备注杠杆一路")
+        state["work"], state["esc_tier_idx"] = _minfix_escalate_bump(
+            state["supplements"], 0)
         state["phase"] = "escalate"
         return state, _minfix_progress(
-            state, f"{step_msg},按需量 x{_MINFIX_ESCALATE_FACTOR} 上探一轮"), None
+            state, f"{step_msg};{better},进入上探轮(经过人数最大档 "
+            f"x{_MINFIX_ESCALATE_FACTOR} 加量)"), None
     if phase == "refine":
         state["refine_solves"] += 1
-        tried = state["queue"].pop(0) if state["queue"] else None
-        if tried is not None:
+        probe = state.get("probe")
+        if probe is not None and probe.get("type") == "remark":
+            # 备注帽试探:试保留该方案备注帽(撤备注恢复,按需)
             if zeroed:
-                state["kept"] = [
-                    s for s in (state["kept"] or [])
-                    if not _minfix_same_sup(s, tried)
-                ]
-                state["removed"].append(tried)
-                step_msg = (f"精简轮:撤除 {tried['name']} {tried['cabin']} "
-                            "后仍清零,已撤掉")
+                state["remark_keep"] = sorted(
+                    set(state.get("remark_keep") or []) | {probe["pid"]})
+                step_msg = (f"精简轮:保留 {probe['name']} 备注帽后仍清零,已保留")
             else:
-                state["tried_kept"].append(tried)
-                step_msg = (f"精简轮:撤除 {tried['name']} {tried['cabin']} → "
-                            f"{_minfix_un_text(un, note)},保留")
-        if not state["queue"] or state["refine_solves"] >= _MINFIX_REFINE_MAX_SOLVES:
-            final_combo = {"ratio": 100, "remark_restore": True,
+                step_msg = (f"精简轮:保留 {probe['name']} 备注帽 → "
+                            f"{_minfix_un_text(un, note)},仍清空该帽")
+            state["probe"] = _minfix_next_probe(state)
+        elif probe is not None:
+            sup = probe["sup"]
+            if zeroed:
+                if probe["trial"] <= 0:
+                    # 撤除仍清零:撤掉(记原始预填量)
+                    state["kept"] = [
+                        s for s in (state["kept"] or [])
+                        if not _minfix_same_sup(s, sup)
+                    ]
+                    state["removed"].append(sup)
+                    step_msg = (f"精简轮:撤除 {sup['name']} {sup['cabin']} "
+                                "后仍清零,已撤掉")
+                    state["probe"] = _minfix_next_probe(state)
+                else:
+                    # 减半仍清零:采用减半量,再试撤除
+                    state["kept"] = [
+                        {**s, "amount": probe["trial"]}
+                        if _minfix_same_sup(s, sup) else s
+                        for s in (state["kept"] or [])
+                    ]
+                    state["halved"].append({
+                        "pid": sup["pid"], "cabin": sup["cabin"],
+                        "from": sup["amount"], "to": probe["trial"],
+                    })
+                    step_msg = (f"精简轮:{sup['name']} {sup['cabin']} 减半 "
+                                f"{sup['amount']}→{probe['trial']} 仍清零,再试撤除")
+                    state["probe"] = {"type": "sup", "sup": sup,
+                                      "trial": 0, "stage": "remove"}
+            else:
+                if probe["stage"] == "remove":
+                    # 撤除破零:保留已采用的减半量(kept 不动)
+                    step_msg = (f"精简轮:撤除 {sup['name']} {sup['cabin']} → "
+                                f"{_minfix_un_text(un, note)},保留减半量")
+                elif probe["trial"] <= 0:
+                    # 量已为 1,撤除破零:保留原量
+                    state["tried_kept"].append(
+                        {**sup, "why": "精简轮试撤后未分回升,保留"})
+                    step_msg = (f"精简轮:撤除 {sup['name']} {sup['cabin']} → "
+                                f"{_minfix_un_text(un, note)},保留")
+                else:
+                    # 减半破零:保留原量(再减就破零,本格试探结束)
+                    state["tried_kept"].append(
+                        {**sup, "why": "精简轮减半后未分回升,保留"})
+                    step_msg = (f"精简轮:{sup['name']} {sup['cabin']} 减半 → "
+                                f"{_minfix_un_text(un, note)},保留原量")
+                state["probe"] = _minfix_next_probe(state)
+        if state["probe"] is None:
+            final_combo = {"ratio": 100,
+                           "remark_restore": (state.get("branch") or {})
+                           .get("remark_restore", True),
+                           "remark_keep": list(state.get("remark_keep") or []),
                            "supplements": list(state["kept"] or [])}
             return state, _minfix_progress(state, step_msg + ";精简轮结束"), \
                 _minfix_final(state, zeroed=True, combo=final_combo)
         return state, _minfix_progress(state, step_msg), None
-    # escalate(上探一轮后无论清零与否都收尾)
+    # escalate(逐档上探:经过人数大的格优先 x1.5;清零进精简轮,否则继续
+    # 上探下一档,直到清零或搜索预算到顶后由预算分支给当前最优)
     if zeroed:
-        return state, _minfix_progress(state, f"{step_msg},已清零"), \
-            _minfix_final(state, zeroed=True, combo=combo)
-    best = state["best"]
+        return _minfix_enter_refine(state, step_msg, combo)
+    state["work"], state["esc_tier_idx"] = _minfix_escalate_bump(
+        state.get("work") or state["supplements"],
+        state.get("esc_tier_idx", 0))
     return state, _minfix_progress(
-        state, f"{step_msg};已到加码尽头,给出当前最优组合"), \
-        _minfix_final(state, zeroed=False,
-                      combo=best["combo"] if best else combo,
-                      note="已到加码尽头,报告当前最优组合与剩余未分")
+        state, f"{step_msg},继续上探(下一档经过人数加量)"), None
 
 
 @app.route("/session/<sid>/board/minimal-fix", methods=["POST"])
@@ -2872,10 +3098,26 @@ def board_minimal_fix(sid):
             if state is None:
                 return jsonify({"error": "矩阵或文档缺失,无法真跑求解",
                                 "code": "matrix_missing"}), 500
-        # 搜索总时长上限(累计求解秒数约 6 分钟):本步会超则直接给当前最优
+        # 搜索总时长上限(累计求解秒数约 6 分钟):本步会超则直接收尾——
+        # 精简轮中途到顶给当前保留组合(已清零,只是没探完);其余阶段给当前最优
         if state["elapsed"] + _MINFIX_WALL_BUDGET > _MINFIX_TOTAL_BUDGET:
-            best = state["best"]
             _MINFIX_ACTIVE.pop(sid, None)
+            if state["phase"] == "refine":
+                final_combo = {"ratio": 100,
+                               "remark_restore": (state.get("branch") or {})
+                               .get("remark_restore", True),
+                               "remark_keep": list(state.get("remark_keep") or []),
+                               "supplements": list(state["kept"] or [])}
+                return jsonify({
+                    "done": True, "state": None,
+                    "progress": _minfix_progress(
+                        state, "搜索总时长到上限(约 6 分钟),精简轮提前结束,"
+                        "给出当前已清零组合"),
+                    "result": _minfix_final(
+                        state, zeroed=True, combo=final_combo,
+                        note="搜索总时长到上限(约 6 分钟),精简轮提前结束"),
+                })
+            best = state["best"]
             return jsonify({
                 "done": True, "state": None,
                 "progress": _minfix_progress(
