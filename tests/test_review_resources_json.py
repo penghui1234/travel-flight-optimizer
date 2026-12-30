@@ -165,6 +165,43 @@ def test_resources_json_seat_values_roundtrip(client, store):
     assert written_pair["备注"] == "该航班剩余3个公务舱"
 
 
+def test_first_confirm_snapshots_original_resources(client, store):
+    """首次确认留原始机位快照(弹窗持久标记基线);再次确认不覆盖快照。"""
+    _install_session(store)
+    # 首轮确认前没有 resources.json;确认后快照=本次确认内容
+    store.pop(f"sessions/{SID}/resources.json")
+    store[f"sessions/{SID}/review_resources.json"] = {
+        "session_id": SID, "step": "resources", "task_token": "fake-token",
+    }
+    doc = _legacy_resources_doc()
+    doc["resources"]["flight_pair"][0]["attrs"]["已预订团位"] = {
+        "F": None, "C": 15, "Y": 40}
+    resp = client.post(
+        f"/session/{SID}/review/resources",
+        data={"resources_json": json.dumps(doc, ensure_ascii=False)},
+    )
+    assert resp.status_code == 302
+    original = store[f"sessions/{SID}/resources_original.json"]
+    assert original["resources"]["flight_pair"][0]["attrs"][
+        "已预订团位"] == {"F": None, "C": 15, "Y": 40}
+    # 二次确认(回路重审):resources.json 更新,快照保持首次口径不覆盖
+    store[f"sessions/{SID}/review_resources.json"] = {
+        "session_id": SID, "step": "resources", "task_token": "fake-token",
+    }
+    doc2 = _legacy_resources_doc()
+    doc2["resources"]["flight_pair"][0]["attrs"]["已预订团位"] = {
+        "F": None, "C": 99, "Y": 40}
+    resp = client.post(
+        f"/session/{SID}/review/resources",
+        data={"resources_json": json.dumps(doc2, ensure_ascii=False)},
+    )
+    assert resp.status_code == 302
+    assert store[f"sessions/{SID}/resources.json"]["resources"][
+        "flight_pair"][0]["attrs"]["已预订团位"]["C"] == 99
+    assert store[f"sessions/{SID}/resources_original.json"]["resources"][
+        "flight_pair"][0]["attrs"]["已预订团位"]["C"] == 15
+
+
 @pytest.mark.parametrize("bad_value", [-1, 3.5, "abc", True])
 def test_invalid_seat_values_rejected(client, store, bad_value):
     _install_session(store)

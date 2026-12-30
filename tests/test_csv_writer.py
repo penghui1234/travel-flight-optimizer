@@ -14,6 +14,7 @@ from pipeline.csv_writer import (
     write_solution_csv,
     write_stats_csv,
 )
+from pipeline.resources import Resource, ResourceSet
 from pipeline.solver import Assignment, InfeasibilityReport, Solution, solve
 
 from factories import demo_constraints, demo_resources, make_constraint
@@ -160,6 +161,57 @@ def test_stats_csv_shortage_never_negative(tmp_path):
     assert int(rows["CA1234"]["F舱已分配"]) == 1
     assert int(rows["CA1234"]["F舱缺口"]) == 0
     assert int(rows["CA1234"]["F舱剩余"]) == 1
+
+
+# ── 统计 CSV 来源行防 Excel 日期转换(拍板 2026-12-31 口径 A) ────────────────
+
+
+def _srcrow_leg(leg_id, flight_no, shared_id, source_row):
+    """新格式物理航段来源:同 共享航段ID 的腿合并,来源行逐腿保留。"""
+    return Resource(leg_id, {
+        "航班号": flight_no,
+        "航司": "EK",
+        "口岸": "北京",
+        "方向": "去程",
+        "日期": "2027-05-24",
+        "出发": "北京",
+        "到达": "巴黎",
+        "起飞": "08:00",
+        "抵达": "18:00",
+        "总机位": {"F": 0, "C": 0, "Y": 30},
+        "共享航段ID": shared_id,
+        "来源行": source_row,
+    })
+
+
+def _srcrow_resources():
+    legs = [
+        # 两段合并 -> "5/25"(含 "/",要加壳)
+        _srcrow_leg("L-A1", "EK191", "PLEG-EK191", 5),
+        _srcrow_leg("L-A2", "EK191", "PLEG-EK191", 25),
+        # 单段 -> "7"(不含 "/",不动)
+        _srcrow_leg("L-B", "EK200", "PLEG-EK200", 7),
+        # 三段合并 -> "4/24/48"(多段也加壳)
+        _srcrow_leg("L-C1", "EK300", "PLEG-EK300", 4),
+        _srcrow_leg("L-C2", "EK300", "PLEG-EK300", 24),
+        _srcrow_leg("L-C3", "EK300", "PLEG-EK300", 48),
+    ]
+    flights = [Resource("IT-O", {
+        "行程类型": "itinerary", "leg_ids": ["L-A1", "L-B"],
+        "口岸": "北京", "方向": "去程",
+    })]
+    return ResourceSet(persons=[], flights=flights, flight_pairs=[], legs=legs)
+
+
+def test_stats_csv_source_row_excel_text_guard(tmp_path):
+    """含 "/" 的来源行写 ="5/25" 壳(Excel 显示纯文本);多段 4/24/48 也壳;
+    不含 "/" 的纯数字不壳。"""
+    path = tmp_path / "stats.csv"
+    write_stats_csv(Solution([], 0, 0, "OPTIMAL"), _srcrow_resources(), path)
+    rows = {r["航班号"]: r for r in _read_csv(path)}
+    assert rows["EK191"]["来源行"] == '="5/25"'
+    assert rows["EK300"]["来源行"] == '="4/24/48"'
+    assert rows["EK200"]["来源行"] == "7"
 
 
 # ── 不可行 CSV ───────────────────────────────────────────────────────────────

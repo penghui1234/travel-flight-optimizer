@@ -1283,6 +1283,8 @@ def review_resources(sid):
         # 先将完整文档写入会话 S3 前缀，再仅回传小型控制消息。
         resource_key = f"sessions/{sid}/resources.json"
         _put_s3_json(resource_key, parsed)
+        # 首次确认留原始机位快照(弹窗改动持久标记基线;已存在不覆盖)
+        _snapshot_original_resources(sid, parsed)
         task_token = review["task_token"]
         # 回路借用件(看板「调整机位」):token 属决策等待,回传 loop 动作
         # 进入重跑回路(与结果页「重新调整」同一语义);否则按首轮回传资源键。
@@ -1517,6 +1519,44 @@ def _prev_board_summary(sid):
                for k in ("assigned", "unassigned")):
         return None
     return prev
+
+
+# ── 弹窗改动持久标记的原始值基线(拍板 2026-12-31) ─────────────────────────
+# 标记基准从「当前任务现值」改为「原始上传确认的机位值」:首次确认资源时
+# 留存一份快照(resources_original.json),只在首次写 resources.json 的同一
+# 落点写一次,之后任何写路径(确认回路/看板弹窗)都不覆盖;老任务没有快照,
+# 退回原始上传文件的提取结果(flights_llm.json 的 flight_pairs,确认/弹窗
+# 写路径从不动它);两者都拿不到则不渲染基线,模板退回现值比对,不造数据。
+_ORIGINAL_RESOURCES_KEY = "resources_original.json"
+
+
+def _snapshot_original_resources(sid, parsed):
+    """首次确认时留存原始机位快照;已存在不覆盖(保持首次口径)。"""
+    if _load_s3_json(f"sessions/{sid}/{_ORIGINAL_RESOURCES_KEY}") is None:
+        _put_s3_json(f"sessions/{sid}/{_ORIGINAL_RESOURCES_KEY}", parsed)
+
+
+def _seat_baseline_pairs(sid):
+    """弹窗持久标记的原始值基线 flight_pair 列表;拿不到可靠原始值返回 None。"""
+    original = _load_s3_json(f"sessions/{sid}/{_ORIGINAL_RESOURCES_KEY}")
+    pairs = ((original or {}).get("resources") or {}).get("flight_pair")
+    if pairs:
+        return pairs
+    flights = _load_s3_json(f"sessions/{sid}/flights_llm.json")
+    return (flights or {}).get("flight_pairs") or None
+
+
+def _original_seat_map(pairs):
+    """{方案ID: {已预订团位/计划追加机位/备注剩余公务舱}} 原始值映射(弹窗比对用)。"""
+    out = {}
+    for fp in pairs or []:
+        attrs = fp.get("attrs") or {}
+        out[str(fp.get("id"))] = {
+            "已预订团位": attrs.get("已预订团位") or {},
+            "计划追加机位": attrs.get("计划追加机位") or {},
+            "备注剩余公务舱": attrs.get("备注剩余公务舱"),
+        }
+    return out
 
 
 # ── 结果页候选生死矩阵(方案 x F/C/Y 三舱) ──────────────────────────────────
@@ -2067,6 +2107,7 @@ def matrix_board(sid):
     adjust_pairs = []
     adjust_resources = None
     current_ratio_pct = _MAX_RATIO_PCT_DEFAULT
+    original_seats = None
     if can_decide:
         adjust_resources = _load_s3_json(f"sessions/{sid}/resources.json") or {}
         adjust_pairs = (adjust_resources.get("resources") or {}).get(
@@ -2077,6 +2118,8 @@ def matrix_board(sid):
             _current_capacity_ratio_pct(constraints_doc.get("constraints") or [])
             or _MAX_RATIO_PCT_DEFAULT
         )
+        # 持久标记基线:原始上传确认机位值(快照缺失退回上传提取,再缺则不渲染)
+        original_seats = _original_seat_map(_seat_baseline_pairs(sid))
     # 结果摘要条:本次已分/未分(实时解析 solution.csv)+前次人数记录
     # (增减徽标,无记录只显示本次);INFEASIBLE 无产物不显示。
     board_summary = None
@@ -2093,6 +2136,7 @@ def matrix_board(sid):
                            adjust_pairs=adjust_pairs,
                            adjust_resources=adjust_resources,
                            current_ratio_pct=current_ratio_pct,
+                           original_seats=original_seats,
                            board_summary=board_summary,
                            prev_summary=prev_summary,
                            gap_guide=gap_guide,
@@ -2857,6 +2901,8 @@ def api_review_resources(sid):
     # 完整资源直接持久化到 S3；Step Functions callback 仅传递控制信息。
     resource_key = f"sessions/{sid}/resources.json"
     _put_s3_json(resource_key, parsed)
+    # 首次确认留原始机位快照(弹窗改动持久标记基线;已存在不覆盖)
+    _snapshot_original_resources(sid, parsed)
     task_token = review["task_token"]
     if task_token.startswith("fake-"):
         _put_s3_json(f"sessions/{sid}/review_constraints.json", {
