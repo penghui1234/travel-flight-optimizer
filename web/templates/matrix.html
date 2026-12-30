@@ -375,12 +375,15 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
       </div>
       <div class="adjust-section">
         <h4>最小修复（真跑求解）</h4>
+        <!-- 最小修复搜索边界:状态机/求解器不动;搜索只读纯内存,状态随请求往返;
+             组合预填进调整弹窗后由「确认并重跑」走 board/adjust 生效。 -->
         <p style="font-size:0.74rem;color:#94a3b8">
           按序真跑完整求解找最小修复组合：第 1 步只客座率 100%；未清零加备注全恢复；
-          仍未清零加全部死格分摊补录（起始量已接近最小）并精简——逐格先减半、仍 0
-          再撤除，直到再减就破零或预算用完；必要时按需量 x1.5 上探。每步最多 25 秒，
-          总时长约 6 分钟封顶。搜索只读，不写任何数据；搜出组合预填进调整弹窗后，
-          仍由你点「确认并重跑」生效。
+          仍未清零加全部死格分摊补录（起始量已接近最小），并两路试跑——含备注全恢复
+          与不带备注杠杆，取更优一路；仍未清零逐档对经过人数大的格加量上探。清零进
+          精简：逐格先减半、仍 0 再撤除，备注帽逐方案试保留，直到再减就破零或预算
+          用完。每步最多 25 秒，总时长约 6 分钟封顶。搜索只读，不写任何数据；搜出
+          组合预填进调整弹窗后，仍由你点「确认并重跑」生效。
         </p>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button type="button" class="btn btn-primary" id="minfixStart" onclick="startMinimalFix()">最小修复（真跑求解）</button>

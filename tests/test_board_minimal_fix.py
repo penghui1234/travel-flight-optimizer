@@ -315,7 +315,8 @@ def test_search_step1_zeros_stops_immediately(client, store, monkeypatch):
     assert data["result"]["unassigned"] == 0
     assert data["result"]["solves"] == 1
     combo = data["result"]["combo"]
-    assert combo == {"ratio": 100, "remark_restore": False, "supplements": []}
+    assert combo == {"ratio": 100, "remark_restore": False, "remark_keep": [],
+                 "supplements": []}
     assert len(data["result"]["items"]) == 1
     assert "仅客座率 100% 即清零" in data["result"]["items"][0]["why"]
 
@@ -349,11 +350,12 @@ def test_search_order_step2_adds_remark_restore(client, store, monkeypatch):
 
 
 def test_search_step3_supplements_then_refine(client, store, monkeypatch):
-    """第 3 步加全部死格分摊补录;清零进精简轮:分摊量均为 1 时逐格直接
-    试撤(减半=0),撤后仍 0 则撤掉;6 分钟预算内不限次数,18 格全试探。"""
+    """第 3 步(含备注路)加全部死格分摊补录;清零直接进精简轮(不含路
+    跳过):分摊量均为 1 时逐格直接试撤(减半=0),撤后仍 0 则撤掉;
+    6 分钟预算内不限次数,18 格全试探。"""
     objects, _puts = store
     _install(objects)
-    # step1=5, step2=3, step3=0 → 精简轮 18 次全 0
+    # step1=5, step2=3, step3含备注=0 → 精简轮 18 次全 0
     calls = _fake_trial(
         monkeypatch,
         [_trial(5), _trial(3), _trial(0)] + [_trial(0)] * 18,
@@ -363,7 +365,7 @@ def test_search_step3_supplements_then_refine(client, store, monkeypatch):
     result = data["result"]
     assert result["zeroed"] is True
     assert result["solves"] == 21
-    # 第 3 步真跑文档:全部 18 个死格分摊补录(现值+分摊量)
+    # 第 3 步(含备注路)真跑文档:全部 18 个死格分摊补录(现值+分摊量)
     _c, resources_doc = calls["docs"][2]
     pairs = {p["id"]: p for p in resources_doc["resources"]["flight_pair"]}
     bj2_y = pairs["PAIR-北京-2"]["attrs"]["已预订团位"]["Y"]
@@ -374,6 +376,7 @@ def test_search_step3_supplements_then_refine(client, store, monkeypatch):
     removed = result["removed"]
     assert len(removed) == DEAD_CELL_COUNT
     assert result["combo"]["supplements"] == []
+    assert result["combo"]["remark_keep"] == []
     assert "撤除后仍清零" in json.dumps(removed, ensure_ascii=False)
     # 进度轨迹里出现精简轮逐格消息
     msgs = [s["progress"]["message"] for s in seen]
@@ -417,7 +420,11 @@ def _refine_state(amount, *, trial, stage="half", queue=None):
     ]
     return {"v": 1, "phase": "refine", "elapsed": 0.0, "solves": 3,
             "supplements": [sup] + queue_sups, "kept": [sup] + queue_sups,
-            "queue": [], "probe": {"sup": sup, "trial": trial, "stage": stage},
+            "queue": [], "probe": {"type": "sup", "sup": sup,
+                                   "trial": trial, "stage": stage},
+            "branch": {"remark_restore": True}, "remark_keep": [],
+            "remark_pairs": [], "remark_probed": [],
+            "work": None, "esc_tier_idx": 0,
             "removed": [], "tried_kept": [], "halved": [], "refine_solves": 0,
             "best": None, "history": []}
 
@@ -438,7 +445,7 @@ def test_refine_halve_then_remove_paths():
     assert state["kept"][0]["amount"] == 5
     assert state["halved"] == [
         {"pid": "P1", "cabin": "Y", "from": 10, "to": 5}]
-    assert state["probe"] == {"sup": state["supplements"][0],
+    assert state["probe"] == {"type": "sup", "sup": state["supplements"][0],
                               "trial": 0, "stage": "remove"}
     # 撤除仍 0:撤掉(记原始量 10),队列空 -> 精简轮结束
     state, _prog, final = web_app._minfix_advance(state, _outcome(0))
@@ -464,6 +471,70 @@ def test_refine_halve_then_remove_paths():
     assert [(s["pid"], s["amount"]) for s in kept] == [("P1", 10)]
     item = next(i for i in final["items"] if i["label"].startswith("北京-1 Y "))
     assert "减半后未分回升,保留" in item["why"]
+
+
+def test_refine_remark_keep_probes():
+    """精简轮备注帽试探(单元):补录格探完后逐方案试保留备注帽(撤备注恢复,
+    按需);保留后仍清零则入 remark_keep,破零则仍清空该帽;不含备注路不试探。"""
+    # 含备注路:队列空 -> 下一试探=保留 P9 备注帽
+    state = _refine_state(1, trial=0)
+    state["queue"] = []
+    state["remark_pairs"] = [{"pid": "P9", "name": "香港-1"}]
+    probe = web_app._minfix_next_probe(state)
+    assert probe == {"type": "remark", "pid": "P9", "name": "香港-1"}
+    state["probe"] = probe
+    # 试探组合:remark_keep 带上 P9(保留该帽),补录组合不变
+    combo = web_app._minfix_phase_combo(state)
+    assert combo["remark_restore"] is True
+    assert combo["remark_keep"] == ["P9"]
+    # 保留后仍清零:入 remark_keep;无更多帽 -> 精简轮结束
+    state, _prog, final = web_app._minfix_advance(state, _outcome(0))
+    assert final is not None and final["zeroed"] is True
+    assert final["combo"]["remark_keep"] == ["P9"]
+    keep_item = next(i for i in final["items"] if "备注帽保留" in i["label"])
+    assert "香港-1" in keep_item["label"]
+    assert any("备注恢复(清空其余备注剩余公务舱)" == i["label"]
+               for i in final["items"])
+    # 保留破零:remark_keep 不带 P9(仍清空该帽)
+    state = _refine_state(1, trial=0)
+    state["queue"] = []
+    state["remark_pairs"] = [{"pid": "P9", "name": "香港-1"}]
+    state["probe"] = web_app._minfix_next_probe(state)
+    state, _prog, final = web_app._minfix_advance(state, _outcome(4))
+    assert final is not None
+    assert final["combo"]["remark_keep"] == []
+    assert any(i["label"] == "备注全恢复(清空全部备注剩余公务舱)"
+               for i in final["items"])
+    # 不含备注杠杆一路:不产生备注帽试探
+    state = _refine_state(1, trial=0)
+    state["queue"] = []
+    state["branch"] = {"remark_restore": False}
+    state["remark_pairs"] = [{"pid": "P9", "name": "香港-1"}]
+    assert web_app._minfix_next_probe(state) is None
+
+
+def test_escalate_bump_tiers_unit():
+    """上探逐档加量(单元):每档只加经过人数最大的一档,其余不动,档序循环。"""
+    sups = [
+        {"pid": "P1", "name": "北京-1", "cabin": "Y", "amount": 1, "candidates": 4},
+        {"pid": "P2", "name": "北京-2", "cabin": "Y", "amount": 1, "candidates": 4},
+        {"pid": "P3", "name": "上海-2", "cabin": "C", "amount": 1, "candidates": 2},
+        {"pid": "P4", "name": "香港-2", "cabin": "F", "amount": 1, "candidates": 1},
+    ]
+    bumped, idx = web_app._minfix_escalate_bump(sups, 0)
+    assert [(s["cabin"], s["amount"]) for s in bumped] == [
+        ("Y", 2), ("Y", 2), ("C", 1), ("F", 1)]  # 只加候选 4 档
+    assert idx == 1
+    bumped, idx = web_app._minfix_escalate_bump(bumped, idx)
+    assert [(s["cabin"], s["amount"]) for s in bumped] == [
+        ("Y", 2), ("Y", 2), ("C", 2), ("F", 1)]  # 候选 2 档
+    bumped, idx = web_app._minfix_escalate_bump(bumped, idx)
+    assert [(s["cabin"], s["amount"]) for s in bumped] == [
+        ("Y", 2), ("Y", 2), ("C", 2), ("F", 2)]  # 候选 1 档
+    bumped, idx = web_app._minfix_escalate_bump(bumped, idx)
+    assert [(s["cabin"], s["amount"]) for s in bumped] == [
+        ("Y", 3), ("Y", 3), ("C", 2), ("F", 2)]  # 回到最大档继续加
+    assert all(s.get("scaled") for s in bumped if s["amount"] > 1)
 
 
 def test_search_total_budget_during_refine_keeps_zeroed(client, store, monkeypatch):
@@ -493,37 +564,118 @@ def test_search_total_budget_during_refine_keeps_zeroed(client, store, monkeypat
     assert "精简轮提前结束" in result["note"]
 
 
-def test_search_escalates_x15_when_step3_not_zero(client, store, monkeypatch):
-    """第 3 步未清零 → 分摊量 x1.5 上探一轮;清零则给上探组合。"""
+def test_search_step3_two_paths_picks_no_remark(client, store, monkeypatch):
+    """第 3 步两路都跑:含备注未清零 → 不含备注路清零,取不含路进精简轮,
+    两路证据进搜索历史,结果项带「不携带备注杠杆」依据。"""
     objects, _puts = store
     _install(objects)
-    calls = _fake_trial(monkeypatch, [_trial(5), _trial(3), _trial(2), _trial(0)])
+    # 给北京-2 装上备注帽,验证两路真跑文档对备注帽的处理
+    resources = objects[f"sessions/{SID}/resources.json"]
+    for pair in resources["resources"]["flight_pair"]:
+        if pair["id"] == "PAIR-北京-2":
+            pair["attrs"]["备注剩余公务舱"] = 3
+    # step1=5, step2=3, step3含备注=2, step3不含=0 → 精简 18 撤全 0
+    calls = _fake_trial(
+        monkeypatch,
+        [_trial(5), _trial(3), _trial(2), _trial(0)] + [_trial(0)] * 18,
+    )
     data, seen = _run_search(client)
-    assert calls["n"] == 4
+    assert calls["n"] == 22
     result = data["result"]
     assert result["zeroed"] is True
-    amounts = {(s["name"], s["cabin"]): s["amount"]
-               for s in result["combo"]["supplements"]}
-    # 分摊量均为 1,x1.5 向上取整=2
-    assert amounts[("北京-2", "Y")] == 2
-    assert amounts[("北京-2", "C")] == 2
-    assert amounts[("北京-2", "F")] == 2
-    assert "上探" in json.dumps(result["items"], ensure_ascii=False)
+    # 两路都跑过(证据),取不含备注杠杆一路
+    phases = [s["progress"]["phase"] for s in seen]
+    assert "step3" in phases and "step3_noremark" in phases
+    refine_state = next(s["state"] for s in seen
+                        if s["state"] and s["state"]["phase"] == "refine")
+    assert refine_state["branch"] == {"remark_restore": False}
+    assert result["combo"]["remark_restore"] is False
+    labels = json.dumps(result["items"], ensure_ascii=False)
+    assert "不携带备注杠杆" in labels and "两路试跑" in labels
+    # 第 2 步(含备注)真跑文档删掉备注帽;第 3 步不含备注路原样保留
+    _c, step2_doc = calls["docs"][1]
+    _c, step3nr_doc = calls["docs"][3]
+    p2 = {p["id"]: p for p in step2_doc["resources"]["flight_pair"]}["PAIR-北京-2"]
+    assert "备注剩余公务舱" not in (p2.get("attrs") or {})
+    p3 = {p["id"]: p for p in step3nr_doc["resources"]["flight_pair"]}["PAIR-北京-2"]
+    assert p3["attrs"].get("备注剩余公务舱") == 3
+
+
+def test_search_step3_with_remark_zeroed_skips_second_path(client, store, monkeypatch):
+    """第 3 步含备注路即清零:不含备注路不再跑,直接进精简轮。"""
+    objects, _puts = store
+    _install(objects)
+    calls = _fake_trial(
+        monkeypatch, [_trial(5), _trial(3), _trial(0)] + [_trial(0)] * 18)
+    data, seen = _run_search(client)
+    assert calls["n"] == 21
+    phases = [s["progress"]["phase"] for s in seen]
+    assert "step3_noremark" not in phases
+    refine_state = next(s["state"] for s in seen
+                        if s["state"] and s["state"]["phase"] == "refine")
+    assert refine_state["branch"] == {"remark_restore": True}
+
+
+def test_search_escalates_tier_by_candidates(client, store, monkeypatch):
+    """两路都未清零:取更优路上探——经过人数最大档(Y)先 x1.5,其余档不动;
+    上探清零进精简轮(不再直接收尾)。"""
+    objects, _puts = store
+    _install(objects)
+    # step1=5, step2=3, step3含=2, step3不含=1(更优) → 上探一档=0 → 精简
+    calls = _fake_trial(
+        monkeypatch,
+        [_trial(5), _trial(3), _trial(2), _trial(1), _trial(0)]
+        + [_trial(0)] * 30,
+    )
+    data, seen = _run_search(client)
+    result = data["result"]
+    assert result["zeroed"] is True
+    # 取更优(不含备注杠杆)一路
+    assert result["combo"]["remark_restore"] is False
+    # 上探真跑文档:只加 Y 档(候选 4)量 1→2,C/F 档(候选 2/1)不动
+    _c, esc_doc = calls["docs"][4]
+    pairs = {p["id"]: p for p in esc_doc["resources"]["flight_pair"]}
+    assert pairs["PAIR-北京-2"]["attrs"]["已预订团位"]["Y"] == 40 + 2
+    assert pairs["PAIR-北京-2"]["attrs"]["已预订团位"]["C"] == 15 + 1
+    assert pairs["PAIR-北京-1"]["attrs"]["已预订团位"]["F"] == 1
+    # 上探清零后进精简轮(补录格逐格试探,量 2 的 Y 格先减半 2→1 再试撤)
+    phases = [s["progress"]["phase"] for s in seen]
+    assert "refine" in phases
+    assert "精简轮" in json.dumps(result["history"], ensure_ascii=False)
 
 
 def test_search_reports_best_when_never_zero(client, store, monkeypatch):
-    """加码尽头仍未清零:报告当前最优组合与剩余未分。"""
+    """上探轮预算到顶仍未清零:报告当前最优组合与剩余未分。"""
     objects, _puts = store
     _install(objects)
-    calls = _fake_trial(monkeypatch, [_trial(5), _trial(3), _trial(2), _trial(1)])
-    data, seen = _run_search(client)
-    assert calls["n"] == 4
+    # 一路未分递减但不清零:step1=5, step2=3, step3含=2, step3不含=2(持平取不含), 上探=1(最优)
+    calls = _fake_trial(
+        monkeypatch, [_trial(5), _trial(3), _trial(2), _trial(2), _trial(1)])
+    state = None
+    for _ in range(5):
+        resp = client.post(f"/session/{SID}/board/minimal-fix",
+                           json={"state": state})
+        data = resp.get_json()
+        assert data["done"] is False
+        state = data["state"]
+    assert state["phase"] == "escalate"
+    # 上探未清零会继续逐档加量,预算到顶直接给当前最优
+    state["elapsed"] = web_app._MINFIX_TOTAL_BUDGET - web_app._MINFIX_WALL_BUDGET + 1
+    resp = client.post(f"/session/{SID}/board/minimal-fix",
+                       json={"state": state})
+    data = resp.get_json()
+    assert data["done"] is True
+    assert calls["n"] == 5
     result = data["result"]
     assert result["zeroed"] is False
     assert result["unassigned"] == 1
-    assert "已到加码尽头" in result["note"]
-    # 最优=上探轮组合(未分最少)
-    assert len(result["combo"]["supplements"]) == DEAD_CELL_COUNT
+    assert "总时长到上限" in result["note"]
+    # 最优=上探轮组合(未分最少,Y 档已加量)
+    sups = result["combo"]["supplements"]
+    assert len(sups) == DEAD_CELL_COUNT
+    amounts = {(s["name"], s["cabin"]): s["amount"] for s in sups}
+    assert amounts[("北京-2", "Y")] == 2
+    assert amounts[("北京-2", "C")] == 1
 
 
 def test_search_unproven_zero_counts_as_not_cleared(client, store, monkeypatch):
@@ -576,7 +728,8 @@ def test_search_total_budget_returns_best(client, store, monkeypatch):
     assert data2["result"]["unassigned"] == 5
     # 当前最优=第 1 步组合(只客座率)
     assert data2["result"]["combo"] == {
-        "ratio": 100, "remark_restore": False, "supplements": []}
+        "ratio": 100, "remark_restore": False, "remark_keep": [],
+        "supplements": []}
 
 
 # ── 护栏:只读/单轮/准入/无补录项 ─────────────────────────────────────────
