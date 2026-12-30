@@ -8,7 +8,8 @@
   未登录按 web 层习惯 302 到登录页;
 - 入口:任务页 done/finished 卡片有入口、旧格式/未求解无入口(结果页入口断言在
   test_result_matrix.py);
-- 调整机位:decide loop + next=resources 重定向资源确认页(决策回路本身不变),
+- 调整机位:看板直达资源确认页;该页在决策等待下借用 decision token 合成
+  等待件(不落盘),确认提交回传 loop 动作进入重跑回路(先资源后规则),
   资源确认页机位编辑列渲染与改数回写;
 - 改数后 _result_matrix 数字跟变(看板图自动更新的服务端依据)。
 """
@@ -138,9 +139,8 @@ def test_board_page_cells_match_matrix_data(client, monkeypatch):
             assert cell["text"] in html
             if cell["shared"]:
                 assert f"▲共享航班 {cell['shared']}" in html
-    # 「调整机位」入口:复用决策回路 loop,落地资源确认页
-    assert 'name="action" value="loop"' in html
-    assert 'name="next" value="resources"' in html
+    # 「调整机位」入口:直达资源确认页(决策等待下借用 token 进入回路)
+    assert f'href="/session/{SID}/review/resources"' in html
     assert "调整机位" in html
 
 
@@ -210,7 +210,7 @@ def test_board_adjust_button_disabled_when_finished(client, store):
     html = resp.data.decode("utf-8")
     assert "调整机位" in html
     assert "disabled" in html
-    assert 'name="next" value="resources"' not in html
+    assert f'href="/session/{SID}/review/resources"' not in html
 
 
 # ── 任务页入口 ─────────────────────────────────────────────────────────────
@@ -247,26 +247,59 @@ def test_session_page_no_entry_when_unsolved(client, store):
     assert f'/session/{SID}/matrix' not in html
 
 
-# ── 调整机位:决策回路落地资源确认页 ────────────────────────────────────────
+# ── 调整机位:资源确认页借用决策 token 进入重跑回路 ─────────────────────────
 
 
-def test_decide_loop_next_resources_redirects_to_review_resources(client, store):
+def test_resources_page_armed_from_decision_wait(client, store):
+    """决策等待下资源确认页直接可开(借用 token 合成等待件),合成件不落盘。"""
     _install_solved_session(store, step="done")
-    resp = client.post(f"/session/{SID}/decide",
-                       data={"action": "loop", "next": "resources"})
+    resp = client.get(f"/session/{SID}/review/resources")
+    assert resp.status_code == 200
+    html = resp.data.decode("utf-8")
+    assert 'class="seat-edit"' in html
+    # 合成件不落盘:步骤推断不受污染(任务页仍显示 done)
+    assert f"sessions/{SID}/review_resources.json" not in store
+
+
+def test_resources_page_unarmed_without_any_wait(client, store):
+    """无任何等待件(任务已结束):资源确认页仍 302 未就绪。"""
+    _install_solved_session(store, step="finished")
+    store.pop(f"sessions/{SID}/review_decision.json", None)
+    resp = client.get(f"/session/{SID}/review/resources")
     assert resp.status_code == 302
-    assert resp.headers["Location"].endswith(f"/session/{SID}/review/resources")
-    # 回路副作用与原生 loop 完全一致:决策文件删除、旧求解产物清除、回规则审核
+
+
+def test_resources_post_loop_sends_loop_action(client, store, monkeypatch):
+    """借用件确认提交:回传 {"action": "loop"}(与结果页「重新调整」同一输出),
+    决策 token 消费一次并删除其等待文件,回规则审核步。"""
+    calls = []
+
+    class _SfnStub:
+        def send_task_success(self, taskToken=None, output=None):
+            calls.append({"taskToken": taskToken, "output": json.loads(output)})
+
+    monkeypatch.setattr(web_app, "sfn", _SfnStub())
+    _install_solved_session(store, step="done")
+    # 提交走预检完整门禁:换一份无阻断项的报告,等价于线上全部确认后的状态
+    store[f"sessions/{SID}/preflight_report.json"] = {
+        "version": 1, "file_version": "fv-open", "issues": [],
+    }
+    store[f"sessions/{SID}/preflight_confirmations.json"] = {
+        "version": 1, "file_version": "fv-open", "confirmations": {},
+    }
+    store[f"sessions/{SID}/review_decision.json"] = {
+        "session_id": SID, "step": "decision", "task_token": "real-token-loop",
+    }
+    doc = _resources_doc()
+    resp = client.post(
+        f"/session/{SID}/review/resources",
+        data={"resources_json": json.dumps(doc, ensure_ascii=False)},
+    )
+    assert resp.status_code == 302
+    assert calls == [{"taskToken": "real-token-loop", "output": {"action": "loop"}}]
     assert f"sessions/{SID}/review_decision.json" not in store
-    assert f"sessions/{SID}/solve_result.json" not in store
-    assert store[f"sessions/{SID}/meta.json"]["step"] == "reviewing_constraints"
-
-
-def test_decide_loop_without_next_keeps_default_redirect(client, store):
-    _install_solved_session(store, step="done")
-    resp = client.post(f"/session/{SID}/decide", data={"action": "loop"})
-    assert resp.status_code == 302
-    assert resp.headers["Location"].endswith(f"/session/{SID}")
+    assert f"sessions/{SID}/resources.json" in store
+    assert store[f"sessions/{SID}/meta.json"]["step"] == "review_constraints"
 
 
 # ── 资源确认页机位编辑列 ───────────────────────────────────────────────────

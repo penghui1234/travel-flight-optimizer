@@ -36,11 +36,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <a href="/session/{{ sid }}/result" class="btn btn-ghost">返回结果页</a>
       {% if can_decide %}
-      <form method="post" action="/session/{{ sid }}/decide" style="margin:0">
-        <input type="hidden" name="action" value="loop">
-        <input type="hidden" name="next" value="resources">
-        <button type="submit" class="btn btn-primary">调整机位</button>
-      </form>
+      <a href="/session/{{ sid }}/review/resources" class="btn btn-primary">调整机位</a>
       {% else %}
       <button type="button" class="btn btn-ghost" disabled
               title="任务已结束，不能再调整机位">调整机位</button>

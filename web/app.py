@@ -1152,10 +1152,40 @@ def review_constraints(sid):
                            active_page="task")
 
 
+# ── 决策回路借用件(看板「调整机位」链路) ──────────────────────────────────
+# 断点与补齐(2026-12-30 链路核对实测):状态机「重新调整」回路只重挂规则等待
+# (CheckReviewDecision loop -> WaitForConstraintReview),资源确认页在回路中
+# 永远拿不到 task token(首轮的 WaitForResourceReview 不重走),完成后确认按钮
+# 不可用。补齐:资源确认页在决策等待下借用 review_decision.json 的 token 进入
+# 回路,确认时回传 {"action": "loop"}(与结果页「重新调整」完全同一输出),
+# 状态机随后照常重挂规则等待;规则确认页再回传 constraints_json 触发 Solve。
+# 两个 token 各自原生语义消费一次,状态机/solver 零改动,不借用已删除的
+# _trigger_rerun / _apply_and_rerun。
+def _resources_review_doc(sid):
+    """资源确认页的等待文档:优先状态机写入的 review_resources.json(首轮);
+    缺失且任务处于结果决策等待时,借用决策等待的 task token 合成一份
+    (看板「调整机位」落点;via 标记区分,确认提交即回传 loop 动作进入
+    重跑回路,先资源后规则顺序与首轮一致)。合成件不落盘,避免污染步骤推断。
+    """
+    review = _load_s3_json(f"sessions/{sid}/review_resources.json")
+    if review:
+        return review
+    decision = _load_s3_json(f"sessions/{sid}/review_decision.json")
+    if not decision:
+        return None
+    return {
+        "session_id": sid,
+        "step": "resources",
+        "task_token": decision["task_token"],
+        "via": "loop_decision_token",
+    }
+
+
+
 @app.route("/session/<sid>/review/resources", methods=["GET", "POST"])
 def review_resources(sid):
     """人工审核资源：展示 LLM 提取结果，允许编辑后提交。"""
-    review = _load_s3_json(f"sessions/{sid}/review_resources.json")
+    review = _resources_review_doc(sid)
     if not review:
         flash("资源数据尚未就绪，请稍后刷新", "error")
         return redirect(url_for("session_status", sid=sid))
@@ -1253,6 +1283,9 @@ def review_resources(sid):
         resource_key = f"sessions/{sid}/resources.json"
         _put_s3_json(resource_key, parsed)
         task_token = review["task_token"]
+        # 回路借用件(看板「调整机位」):token 属决策等待,回传 loop 动作
+        # 进入重跑回路(与结果页「重新调整」同一语义);否则按首轮回传资源键。
+        loop_via_decision = review.get("via") == "loop_decision_token"
         if task_token.startswith("fake-"):
             # 测试模式:资源确认后进入规则审核。
             flash("资源已保存,请继续核对规则…", "success")
@@ -1265,10 +1298,13 @@ def review_resources(sid):
             meta["step"] = "review_constraints"
             _put_s3_json(f"sessions/{sid}/meta.json", meta)
         else:
+            output = {"action": "loop"} if loop_via_decision else {
+                "resources_key": resource_key,
+            }
             try:
                 sfn.send_task_success(
                     taskToken=task_token,
-                    output=json.dumps({"resources_key": resource_key}),
+                    output=json.dumps(output, ensure_ascii=False),
                 )
             except ClientError as exc:
                 flash(
@@ -1277,6 +1313,9 @@ def review_resources(sid):
                     "error",
                 )
                 return redirect(url_for("review_resources", sid=sid))
+            if loop_via_decision:
+                # 与 decide 一致:决策 token 已消费,删除其等待文件
+                _api_delete(f"sessions/{sid}/review_decision.json")
             flash("资源已确认，请继续核对规则…", "info")
 
             meta = _load_s3_json(f"sessions/{sid}/meta.json") or {}
@@ -1712,8 +1751,8 @@ def matrix_board(sid):
 
     准入:新格式任务且已求解(与是否有未分配人员无关);旧格式/未求解
     闪回任务页。数据实时读任务最新 resources/result,重跑后图自动更新。
-    「调整机位」复用结果页决策回路(loop),落地资源确认页改机位数字,
-    确认后按既有顺序(先资源后规则)触发新一轮求解。
+    「调整机位」直达资源确认页(该页在决策等待下借用 decision token
+    进入重跑回路):改机位数字->确认->核对规则->新一轮求解,顺序与首轮一致。
     """
     solve_result = _load_s3_json(f"sessions/{sid}/solve_result.json")
     if not solve_result:
@@ -1774,10 +1813,6 @@ def decide(sid):
         flash("任务已完成", "success")
     _put_s3_json(f"sessions/{sid}/meta.json", meta)
 
-    # 机位看板「调整机位」:同一决策回路,落地页指定为资源确认页
-    # (审核顺序不变:先资源后规则;资源页在状态机写入等待文件后即可打开)。
-    if action == "loop" and request.form.get("next") == "resources":
-        return redirect(url_for("review_resources", sid=sid))
     return redirect(url_for("session_status", sid=sid))
 
 
