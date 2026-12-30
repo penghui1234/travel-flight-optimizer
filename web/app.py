@@ -14,6 +14,7 @@ import csv
 import json
 import math
 import tempfile
+import threading
 import uuid
 import time
 import urllib.parse
@@ -102,6 +103,9 @@ COGNITO_DOMAIN = (os.environ.get("COGNITO_DOMAIN") or CONFIG.get("cognito_domain
 WEB_ORIGIN = (os.environ.get("WEB_ORIGIN") or CONFIG.get("cloudfront_url", "")).rstrip("/")
 AUTH_COOKIE_NAME = "cyts_token"
 _PUBLIC_PATHS = frozenset({"/login", "/auth/callback", "/logout"})
+# 返回 JSON 的 XHR 端点（非 /api/ 前缀）：鉴权失败/越权时必须给 JSON 错误，
+# 302 跳登录页会让浏览器 fetch().json() 拿到 HTML 报「is not valid JSON」。
+_XHR_JSON_PATH_RE = re.compile(r"^/session/[^/]+/adjust/whatif$")
 
 # 强制使用当前区域的标准 S3 虚拟主机端点和 SigV4，避免旧式
 # s3-<region> 端点生成 SigV2 预签名 URL 后发生区域重定向。
@@ -544,13 +548,18 @@ def _authenticate_request():
         return None
     if request.path in _PUBLIC_PATHS:
         return None
+    # JSON 端点（/api/ 与返回 JSON 的 XHR 路由）鉴权失败一律给 JSON 错误;
+    # 页面请求才 302/渲染 HTML。
+    is_json_endpoint = request.path.startswith("/api/") or bool(
+        _XHR_JSON_PATH_RE.match(request.path)
+    )
     try:
         claims = _decode_bearer_token()
         user = _ensure_user_record(claims)
     except Exception as exc:
         # Do not expose token/JWKS internals to the browser.
         print(f"[AUTH] request rejected: {type(exc).__name__}: {exc}")
-        if not request.path.startswith("/api/"):
+        if not is_json_endpoint:
             # 页面请求未登录/登录过期 → 引导到托管 UI 登录
             return redirect(url_for("login"))
         return _auth_error("登录状态无效，请重新登录", 401, "unauthorized")
@@ -559,19 +568,19 @@ def _authenticate_request():
     # /api/auth/me is intentionally available to pending users so the UI can
     # explain why access is blocked instead of treating approval as a login error.
     if request.path != "/api/auth/me" and user.get("status") != "active":
-        if request.path.startswith("/api/"):
+        if is_json_endpoint:
             return _auth_error("账号正在等待管理员激活", 403, "account_pending")
         return render_template("account_pending.html", user=user), 403
     if (request.path.startswith("/api/admin/") or request.path.startswith("/admin/")) \
             and not _is_admin(user):
-        if request.path.startswith("/api/"):
+        if is_json_endpoint:
             return _auth_error("仅管理员可以执行此操作", 403, "admin_required")
         flash("仅管理员可以访问该页面", "error")
         return redirect(url_for("index"))
 
     session_match = re.match(r"^/(?:api/)?(?:session|status)/([^/]+)", request.path)
     if session_match and not _require_session_access(session_match.group(1)):
-        if request.path.startswith("/api/"):
+        if is_json_endpoint:
             return _auth_error("任务不存在或无权访问", 404, "not_found")
         return redirect(url_for("index"))
     return None
@@ -1550,9 +1559,13 @@ _MAX_RATIO_PCT_MIN = 50
 _MAX_RATIO_PCT_MAX = 100
 _MAX_RATIO_PCT_DEFAULT = 80
 
-# what-if 试算在 Web 请求内同步完成:单阶段时间上限默认收紧到 15s
-# (1224 规模实测全程约 5s,重跑口径 300s 不变;超时未证最优时以重跑结果为准)。
-_WHATIF_TIME_LIMIT = float(os.environ.get("WHATIF_TIME_LIMIT_SEC", "15"))
+# what-if 试算在 Web 请求内同步完成,而浏览器链路 CloudFront→API Gateway 有
+# ~30s 硬上限,超时网关会返回 HTML 错误页(fetch 解析 JSON 报 is not valid JSON)。
+# 求解器一次 solve 最多跑 3 个阶段且每阶段独享该上限:6s/阶段 → 最坏 18s 求解
+# +建模/IO 开销,留足 30s 余量(预计数仅供决策参考,以重跑结果为准)。
+_WHATIF_TIME_LIMIT = float(os.environ.get("WHATIF_TIME_LIMIT_SEC", "6"))
+# 试算路由整体墙钟兜底:超时返回 JSON 504,保证浏览器永远拿到 JSON 而非网关 HTML。
+_WHATIF_WALL_BUDGET = float(os.environ.get("WHATIF_WALL_BUDGET_SEC", "25"))
 
 # EK 方案识别:方案「航空公司」字段含该关键字即视为 EK(阿联酋航空)方案。
 _EK_AIRLINE_KEYWORD = "阿联酋"
@@ -2076,7 +2089,12 @@ def adjust_whatif(sid):
     页面按场景串行调用,逐卡显示「预计多分 N 人」(拍板-⑦进度指示)。
     """
     scenario = request.form.get("scenario", "")
-    docs = _adjust_session_docs(sid)
+    try:
+        docs = _adjust_session_docs(sid)
+    except Exception as exc:
+        # S3/Dynamo 抖动也必须给 JSON:浏览器 fetch().json() 拿到 HTML 会报
+        # is not valid JSON。
+        return jsonify({"error": f"任务数据读取失败:{exc}"}), 500
     if not docs:
         return jsonify({"error": "任务数据不完整,无法试算"}), 400
     if scenario == "custom":
@@ -2090,14 +2108,33 @@ def adjust_whatif(sid):
         constraints_new, resources_new, changes = _adjust_scenario_patch(
             scenario, pct, docs["constraints"], docs["resources"]
         )
-    try:
-        estimate = _solve_docs_in_memory(
-            constraints_new, resources_new,
-            docs["preflight_report"], docs["confirmations"],
-            _WHATIF_TIME_LIMIT,
-        )
-    except Exception as exc:
-        return jsonify({"error": f"试算失败:{exc}"}), 500
+    # 墙钟兜底线程:求解超过 _WHATIF_WALL_BUDGET 即返回 JSON 504,避免网关
+    # ~30s 超时把 HTML 错误页甩给浏览器。shortcut: 超时后求解线程仍在后台
+    # 跑到自身阶段上限(≤3×_WHATIF_TIME_LIMIT),Lambda 冻结期间不耗 CPU;
+    # 若超时频发,调小 WHATIF_TIME_LIMIT_SEC。
+    holder = {}
+
+    def _run_trial():
+        try:
+            holder["estimate"] = _solve_docs_in_memory(
+                constraints_new, resources_new,
+                docs["preflight_report"], docs["confirmations"],
+                _WHATIF_TIME_LIMIT,
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一落 JSON 错误
+            holder["error"] = exc
+
+    worker = threading.Thread(target=_run_trial, daemon=True)
+    worker.start()
+    worker.join(_WHATIF_WALL_BUDGET)
+    if worker.is_alive():
+        return jsonify({
+            "error": f"试算超时(超过 {int(_WHATIF_WALL_BUDGET)}s),请稍后重试",
+            "code": "whatif_timeout",
+        }), 504
+    if "error" in holder:
+        return jsonify({"error": f"试算失败:{holder['error']}"}), 500
+    estimate = holder["estimate"]
     baseline = _load_s3_json(f"sessions/{sid}/solve_result.json") or {}
     base_assigned = baseline.get("num_assigned", 0)
     return jsonify({
