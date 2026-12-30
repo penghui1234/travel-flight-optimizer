@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -451,3 +452,51 @@ def test_dismiss_records_state(client, store):
     assert store[f"sessions/{SID}/adjust_state.json"]["dismissed"] == ["topup"]
     resp = client.get(f"/session/{SID}/adjust")
     assert "已忽略".encode("utf-8") in resp.data
+
+
+# ── 试算路由 JSON 契约:未登录/无效会话/超时一律 JSON,永不 HTML ─────────────
+# 回归背景(2026-12-30):浏览器 fetch 拿到 302 登录页/网关 504 HTML 时
+# resp.json() 报「is not valid JSON」,页面显示「试算请求失败:SyntaxError」。
+
+
+def _anon_client():
+    """不注入伪鉴权的裸客户端:走真实 _authenticate_request。"""
+    web_app._clear_read_caches()
+    web_app.app.config["TESTING"] = True
+    return web_app.app.test_client()
+
+
+def test_whatif_route_exists_and_unauthenticated_gets_json_401():
+    """未携带登录 Cookie 的 XHR:路由必须存在,且返回 JSON 401 而非 302 HTML。"""
+    anon = _anon_client()
+    resp = anon.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio95"})
+    assert resp.status_code == 401  # 路由存在(非 404),且不是 302 跳登录页
+    assert resp.content_type.startswith("application/json")
+    assert resp.get_json()["code"] == "unauthorized"
+
+
+def test_whatif_invalid_session_cookie_gets_json_401():
+    """携带无效会话 Cookie:同样返回 JSON 401 而非 HTML 登录页。"""
+    anon = _anon_client()
+    anon.set_cookie(web_app.AUTH_COOKIE_NAME, "not-a-real-jwt")
+    resp = anon.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio95"})
+    assert resp.status_code == 401
+    assert resp.content_type.startswith("application/json")
+    assert resp.get_json()["code"] == "unauthorized"
+
+
+def test_whatif_overrun_returns_json_504(client, store, monkeypatch):
+    """求解超过墙钟预算:返回 JSON 504,浏览器永远不会拿到网关 HTML 超时页。"""
+    _install_session(store)
+
+    def _slow_solve(*args, **kwargs):
+        time.sleep(2)
+        return {"status": "OPTIMAL", "num_assigned": 1,
+                "num_unassigned": 0, "convenience_score": 0}
+
+    monkeypatch.setattr(web_app, "_solve_docs_in_memory", _slow_solve)
+    monkeypatch.setattr(web_app, "_WHATIF_WALL_BUDGET", 0.2)
+    resp = client.post(f"/session/{SID}/adjust/whatif", data={"scenario": "ratio95"})
+    assert resp.status_code == 504
+    assert resp.content_type.startswith("application/json")
+    assert resp.get_json()["code"] == "whatif_timeout"

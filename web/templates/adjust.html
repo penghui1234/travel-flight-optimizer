@@ -160,6 +160,16 @@ function renderEstimate(card, data) {
   if (actions) actions.style.display = 'flex';
 }
 
+async function readJson(resp) {
+  // 网关超时/登录失效等非 JSON 响应不能直接 resp.json()(报 is not valid JSON),
+  // 统一转成可读错误。
+  const ctype = resp.headers.get('content-type') || '';
+  if (ctype.indexOf('application/json') === -1) {
+    throw new Error('试算服务返回异常(HTTP ' + resp.status + '),请刷新页面后重试');
+  }
+  return resp.json();
+}
+
 async function runScenario(card) {
   const key = card.getAttribute('data-scenario');
   const fd = new FormData();
@@ -169,7 +179,7 @@ async function runScenario(card) {
   card.querySelector('.sc-body').textContent = '试算中…';
   try {
     const resp = await fetch('/session/' + SID + '/adjust/whatif', {method: 'POST', body: fd});
-    const data = await resp.json();
+    const data = await readJson(resp);
     if (data.error) {
       card.querySelector('.sc-body').innerHTML = '<span style="color:#b91c1c">' + esc(data.error) + '</span>';
       return;
@@ -265,7 +275,7 @@ async function rerunManual() {
   let data;
   try {
     const resp = await fetch('/session/' + SID + '/adjust/whatif', {method: 'POST', body: fd});
-    data = await resp.json();
+    data = await readJson(resp);
   } catch (e) {
     data = {error: '试算请求失败:' + e};
   }
