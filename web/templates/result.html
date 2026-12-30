@@ -164,12 +164,7 @@ tbody tr:hover { background: #f8fafc; }
 
 {% if is_new_format %}
 <div class="card" id="matrix-card" style="border-left:4px solid #16a34a">
-  <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px">
-    <h3 style="font-size:0.95rem;margin-bottom:6px">候选生死矩阵（方案 × 舱位）</h3>
-    {% if can_decide %}
-    <a href="/session/{{ sid }}/adjust" class="btn btn-primary">在线调整，争取多分配</a>
-    {% endif %}
-  </div>
+  <h3 style="font-size:0.95rem;margin-bottom:6px">候选生死矩阵（方案 × 舱位）</h3>
   {% if matrix %}
   <p class="matrix-note">
     机位口径：已预订团位+计划追加机位；空白=该舱位不可用；备注优先（「已没有公务舱」=0、「剩余 N 个公务舱」只帽本方案）；红格上限=逐段机位×客座率系数，当前客座率上限 {{ matrix.ratio_pct }}%。
@@ -219,11 +214,6 @@ tbody tr:hover { background: #f8fafc; }
   <p style="font-size:0.82rem;color:#64748b;margin-bottom:10px">
     以下人员在当前规则与机位下未能分配到航班，请人工跟进安排；明细同步写入 solution.csv（求解状态=未分配）。
   </p>
-  {% if can_decide %}
-  <div style="margin-bottom:12px">
-    <a href="/session/{{ sid }}/adjust" class="btn btn-primary">在线调整，争取多分配（what-if 试算 + 一键重跑）</a>
-  </div>
-  {% endif %}
   <div class="table-wrap">
     <table>
       <thead>
