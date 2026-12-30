@@ -59,9 +59,10 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         border-radius: 4px; font-size: 0.78rem; text-align: center; }
 .ratio-input { width: 96px; padding: 7px 10px; border: 1px solid #cbd5e1;
         border-radius: 6px; font-size: 0.88rem; }
-/* 修改标记(拍板 2026-12-31 追加):输入格与当前任务现值实时比对,不同即
-   红框+浅红底标出(来源不限:手动改/死格预填/一键修复勾选),格下小字
-   「原值 -> 新值」;值恢复现值标记与提示一起消失;取消重开随状态重置 */
+/* 修改标记持久化(拍板 2026-12-31):机位格与原始上传确认值实时比对,不同即
+   红框+浅红底标出(来源不限:手动改/死格预填/一键修复勾选,重跑后仍保持),
+   格下小字「原始值 -> 输入值」;改回原始值标记与提示一起消失;取消重开
+   恢复现值不残留输入 */
 .seat-edit.modified, .fix-plan-input.modified, .ratio-input.modified {
         box-shadow: 0 0 0 2px #dc2626; background: #fef2f2; }
 .dirty-hint { display: block; font-size: 0.66rem; line-height: 1.2;
@@ -171,7 +172,7 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
   {% endif %}
   {% if can_decide %}
   <p style="font-size:0.78rem;color:#64748b;margin-top:8px">
-    「调整机位」在看板就地弹窗修改客座率上限与各方案机位数字，确认后直接重新求解；「一键修复」开选择面板批量预填（客座率快捷档/方案联合补录/备注恢复），确认并重跑走同一回路。死格（备注封死/整案不可用/占满/空白）可直接点击，弹窗自动带出建议修法，可改后再确认。弹窗里与现值不同的输入格会红框标出并显示「原值 -&gt; 新值」；取消后重开不残留任何输入与标记。
+    「调整机位」在看板就地弹窗修改客座率上限与各方案机位数字，确认后直接重新求解；「一键修复」开选择面板批量预填（客座率快捷档/方案联合补录/备注恢复），确认并重跑走同一回路。死格（备注封死/整案不可用/占满/空白）可直接点击，弹窗自动带出建议修法，可改后再确认。弹窗里与原始上传值不同的机位格会红框标出并显示「原始值 -&gt; 当前值」，重跑后、刷新后都保持，改回原始值标记消失；取消后重开不残留任何输入。
   </p>
   {% endif %}
   {% if solving and not board_failed %}
@@ -233,8 +234,8 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 <!-- 调整机位弹窗:规则区(客座率上限)+机位区(全部方案 F/C/Y 已预订/计划追加+备注剩余公务舱),
      与资源确认页同一语义同一校验;确认并重跑后走 board_adjust 借用决策令牌直接重跑。
      两个预填入口同一弹窗组件:死格点击=单格预填,一键修复=批量预填;
-     弹窗每次打开先恢复服务端渲染现值(取消残留修复),与现值不同的输入格
-     红框标出并显示「原值 -> 新值」。 -->
+     弹窗每次打开先恢复服务端渲染现值(取消残留修复),与原始上传确认值
+     不同的机位格红框标出并显示「原始值 -> 当前值」(持久标记,重跑后保持)。 -->
 <div id="adjustModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:90;align-items:center;justify-content:center" onclick="if(event.target===this)closeAdjustModal()">
   <div class="modal-card adjust-card">
     <div class="modal-title">调整机位与规则</div>
@@ -365,15 +366,35 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 <!-- 已确认资源原文(弹窗提交时按机位编辑合并后整体回写,与资源确认页同一口径) -->
 <script id="adjustResources" type="application/json">{{ adjust_resources | tojson }}</script>
 
+<!-- 弹窗持久标记的原始值基线(拍板 2026-12-31):{方案ID:{已预订团位/计划追加
+     机位/备注剩余公务舱}},取首次确认留存的原始机位文档;老任务没有该文档,
+     退回原始上传文件的提取结果;基线里查不到的方案退回现值比对(不造数据) -->
+<script id="originalSeats" type="application/json">{{ (original_seats or {}) | tojson }}</script>
+
 <form method="post" action="/session/{{ sid }}/board/adjust" id="adjustForm" style="display:none">
   <input type="hidden" name="resources_json" id="adjustResourcesField">
   <input type="hidden" name="max_ratio_pct" id="adjustRatioField">
 </form>
 
 <script>
-/* 修改标记(拍板 2026-12-31 追加):输入格与当前任务现值实时比对,不同即
-   红框标出+格下小字「原值 -> 新值」(来源不限:手动改/死格预填/一键修复);
-   值恢复现值,标记与提示一起消失。客座率留空=不改动,不标。 */
+/* 修改标记(拍板 2026-12-31 持久化):机位格与「原始上传确认值」实时比对,
+   不同即红框标出+格下小字「原始值 -> 输入值」(来源不限:手动改/死格预填/
+   一键修复,含此前已确认重跑的改动——重跑后、刷新后标记保持);值改回原始值,
+   标记与提示一起消失;取消重开恢复现值后按原始值重算,不残留输入。
+   客座率上限是规则参数(不在原始机位文件里),仍与当前值比对;留空=不改动,不标。 */
+const ORIGINAL_SEATS = (function () {
+  try { return JSON.parse(document.getElementById('originalSeats').textContent) || {}; }
+  catch (e) { return {}; }
+})();
+/* 机位格的比对基线:原始值;基线里查不到该方案(无留存文档的老任务)退回现值。 */
+function _baselineFor(inp, current) {
+  const entry = ORIGINAL_SEATS[String(inp.getAttribute('data-pid'))];
+  if (!entry) return current;
+  const field = inp.getAttribute('data-field') || '已预订团位';
+  const cabin = inp.getAttribute('data-cabin') || '';
+  const v = cabin ? (entry[field] || {})[cabin] : entry[field];
+  return (v === undefined || v === null) ? '' : v;
+}
 function _dirtyHint(inp) {
   const s = inp.nextElementSibling;
   return (s && s.classList && s.classList.contains('dirty-hint')) ? s : null;
@@ -389,14 +410,14 @@ function _markDirty(inp, current, blankIsClean) {
 }
 function refreshAdjustMarks() {
   document.querySelectorAll('#adjustModal .seat-edit').forEach(function (inp) {
-    _markDirty(inp, inp.defaultValue, false);
+    _markDirty(inp, _baselineFor(inp, inp.defaultValue), false);
   });
   const ratio = document.getElementById('adjustRatio');
   if (ratio) _markDirty(ratio, ratio.defaultValue, true);
 }
 /* 取消残留修复:弹窗每次打开先恢复服务端渲染的现值(defaultValue),
-   前一次的输入/预填/修改标记一律不残留;死格预填只当次打开生效;
-   重跑后页面重载按新现值比对,刚写入的值不再标"修改过"。 */
+   前一次的输入/预填一律不残留;死格预填只当次打开生效;
+   重跑后页面重载现值更新,与原始值不同的格子仍带持久标记。 */
 function resetAdjustModal() {
   document.querySelectorAll('#adjustModal .seat-edit').forEach(function (inp) {
     inp.value = inp.defaultValue;
@@ -543,8 +564,9 @@ const FIX_SUGGEST = (function () {
 function refreshFixMarks() {
   const ratio = document.getElementById('fixRatio');
   if (ratio) _markDirty(ratio, ratio.getAttribute('data-current'), true);
+  /* 方案联合补录与调整弹窗同一基线:原始上传确认值(已预订团位) */
   document.querySelectorAll('#fixModal .fix-plan-input').forEach(function (inp) {
-    _markDirty(inp, inp.getAttribute('data-current'), false);
+    _markDirty(inp, _baselineFor(inp, inp.getAttribute('data-current')), false);
   });
 }
 function openFixModal() {

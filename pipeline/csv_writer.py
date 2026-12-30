@@ -470,6 +470,16 @@ def _is_new_format(resources: ResourceSet) -> bool:
     return any(flight.attrs.get("leg_ids") for flight in resources.flights)
 
 
+def _excel_text_guard(value: str) -> str:
+    """含 "/" 的值写成 Excel 公式文本(="5/25"),不含 "/" 不动。
+
+    拍板 2026-12-31(口径 A):stats.csv 来源行如 "5/25"(原始文件第 5、25 行
+    合并),Excel 打开 CSV 会自动当日期显示成"5月25日";公式文本强制 Excel
+    按纯文本显示 5/25。存量 stats.csv 不重算,新跑的文件生效。
+    """
+    return f'="{value}"' if "/" in value else value
+
+
 def _physical_display_name(view: EffectiveLegView, physical_id: str) -> str:
     physical = view.by_id[physical_id]
     return str(physical.attrs.get("航班号") or physical.id)
@@ -804,9 +814,9 @@ def write_stats_csv(
                 "起飞": fa.get("起飞", ""),
                 "抵达": fa.get("抵达", ""),
                 "物理航段ID": physical.id,
-                "来源行": "/".join(
+                "来源行": _excel_text_guard("/".join(
                     str(source.get("来源行", "")) for source in physical.sources
-                ),
+                )),
             }
             for cabin in CABIN_NAMES:
                 cap = physical.capacities.get(cabin)

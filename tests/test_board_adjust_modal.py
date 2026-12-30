@@ -375,3 +375,75 @@ def test_adjust_degrades_when_constraint_wait_not_ready(client, store, monkeypat
     wpair = next(p for p in written["resources"]["flight_pair"]
                  if p["id"] == "PAIR-香港-3")
     assert wpair["attrs"]["已预订团位"]["C"] == 10
+
+
+# ── 弹窗改动持久标记:原始值基线渲染(拍板 2026-12-31) ──────────────────────
+
+
+def _original_seats_block(html):
+    marker = html.index('id="originalSeats"')
+    block = html[marker:html.index("</script>", marker)]
+    return json.loads(block[block.index(">") + 1:])
+
+
+def test_board_renders_original_seat_baseline(client, store):
+    """持久标记基线取首次确认快照:现值已被弹窗改过(C 20->10),
+    originalSeats 仍是快照原始值 20,输入格照常渲染现值 10。"""
+    _install_solved_session(store)
+    store[f"sessions/{SID}/resources_original.json"] = _resources_doc()
+    store[f"sessions/{SID}/resources.json"] = _edited_resources_doc()
+    resp = client.get(f"/session/{SID}/matrix")
+    assert resp.status_code == 200
+    html = resp.data.decode("utf-8")
+    data = _original_seats_block(html)
+    assert data["PAIR-香港-3"]["已预订团位"]["C"] == 20
+    # 输入格渲染现值(10),标记由前端按基线实时算
+    tag_at = html.index('data-pid="PAIR-香港-3" data-field="已预订团位" data-cabin="C"')
+    assert 'value="10"' in html[tag_at:tag_at + 120]
+    # 前端持久标记逻辑到位:基线表 + _baselineFor 参与 seat-edit 比对
+    assert 'id="originalSeats"' in html
+    assert "_baselineFor(inp, inp.defaultValue)" in html
+
+
+def test_board_baseline_falls_back_to_flights_llm(client, store):
+    """老任务无快照:基线退回原始上传提取(flights_llm.json 的 flight_pairs)。"""
+    _install_solved_session(store)
+    doc = _resources_doc()
+    pairs = doc["resources"]["flight_pair"]
+    pair = next(p for p in pairs if p["id"] == "PAIR-香港-3")
+    pair["attrs"]["已预订团位"] = {"F": None, "C": 33, "Y": None}
+    store[f"sessions/{SID}/flights_llm.json"] = {"flight_pairs": pairs}
+    resp = client.get(f"/session/{SID}/matrix")
+    assert resp.status_code == 200
+    data = _original_seats_block(resp.data.decode("utf-8"))
+    assert data["PAIR-香港-3"]["已预订团位"]["C"] == 33
+
+
+def test_board_baseline_absent_renders_empty(client, store):
+    """快照与上传提取都缺:originalSeats 为空(前端退回现值比对,不造数据)。"""
+    _install_solved_session(store)
+    resp = client.get(f"/session/{SID}/matrix")
+    assert resp.status_code == 200
+    assert _original_seats_block(resp.data.decode("utf-8")) == {}
+
+
+def test_board_adjust_does_not_touch_original_snapshot(client, store):
+    """弹窗确认重跑写 resources.json,原始快照不被覆盖(持久标记不失锚)。"""
+    _install_solved_session(store)
+    store[f"sessions/{SID}/resources_original.json"] = _resources_doc()
+    resp = client.post(
+        f"/session/{SID}/board/adjust",
+        data={"resources_json": json.dumps(_edited_resources_doc(),
+                                           ensure_ascii=False),
+              "max_ratio_pct": "90"},
+    )
+    assert resp.status_code == 302
+    original = store[f"sessions/{SID}/resources_original.json"]
+    pair = next(p for p in original["resources"]["flight_pair"]
+                if p["id"] == "PAIR-香港-3")
+    assert pair["attrs"]["已预订团位"]["C"] == 20
+    # 现值已更新
+    written = store[f"sessions/{SID}/resources.json"]
+    wpair = next(p for p in written["resources"]["flight_pair"]
+                 if p["id"] == "PAIR-香港-3")
+    assert wpair["attrs"]["已预订团位"]["C"] == 10
