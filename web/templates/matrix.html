@@ -75,6 +75,14 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .fix-plan-input { width: 42px; padding: 3px 4px; border: 1px solid #cbd5e1;
         border-radius: 4px; font-size: 0.78rem; text-align: center; }
 .fix-plan-input:disabled { background: #f1f5f9; color: #94a3b8; }
+/* 按需预填:死舱位格下小字「N 名待分人员的候选经过此格」 */
+.fix-demand-note { display: block; font-size: 0.66rem; line-height: 1.2;
+        color: #b91c1c; white-space: nowrap; }
+/* 最小修复(真跑求解):进度与组合清单 */
+#minfixProgress { margin-top: 8px; font-size: 0.82rem; color: #1d4ed8;
+        background: #dbeafe; border-radius: 6px; padding: 8px 12px; }
+#minfixResult { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 8px;
+        padding: 10px 14px; background: #f8fafc; }
 .adjust-table td.fix-pair { text-align: left; font-weight: 600; white-space: nowrap; }
 .adjust-table td.fix-pair .flights { display: block; font-weight: 400;
         font-size: 0.68rem; color: #64748b; }
@@ -318,13 +326,16 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
         <span style="font-size:0.74rem;color:#94a3b8">选择即预填弹窗客座率字段；留空=保持当前 {{ current_ratio_pct }}%</span>
       </div>
       <div class="adjust-section">
-        <h4>方案联合补录（勾选 1 个或多个；已预订 F/C/Y 预填建议量=总承运 x25% 向下取整，数字可改）</h4>
+        <h4>方案联合补录（按需：只列有死格的方案，每行只给死舱位；预填量=该格「候选经过此格的待分人数」，与缺口指引条同一计算；补录=现值+预填量，数字可改）</h4>
+        {% if fix_demand %}
         <table class="adjust-table">
           <thead>
-            <tr><th></th><th>方案</th><th>已预订团位 F/C/Y</th></tr>
+            <tr><th></th><th>方案</th><th>死舱位按需补录（已预订团位）</th></tr>
           </thead>
           <tbody>
             {% for fp in adjust_pairs %}
+            {% set fd = fix_demand.get(fp.id|string) %}
+            {% if fd %}
             {% set fa = fp.get('attrs', {}) %}
             {% set resv = fa.get('已预订团位') or {} %}
             <tr>
@@ -333,24 +344,48 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
                 <span class="flights">{{ fa.get('outbound', '') }} / {{ fa.get('return', '') }}</span></td>
               <td style="white-space:nowrap">
                 {% for cabin in ['F', 'C', 'Y'] %}
-                <label style="font-size:0.7rem;color:#64748b;margin-right:4px">{{ cabin }}
+                {% set cell = fd.get(cabin) %}
+                {% if cell %}
+                <label style="font-size:0.7rem;color:#64748b;margin-right:8px">{{ cabin }}<span style="color:#b91c1c">（{{ cell.kind }}）</span>
                   <input type="text" inputmode="numeric" class="fix-plan-input"
                          data-pid="{{ fp.id }}" data-cabin="{{ cabin }}"
                          data-current="{{ resv.get(cabin) if resv.get(cabin) is not none else '' }}"
+                         data-candidates="{{ cell.candidates }}"
                          disabled><span class="dirty-hint"></span>
+                  <span class="fix-demand-note">{{ cell.candidates }} 名待分人员的候选经过此格</span>
                 </label>
+                {% endif %}
                 {% endfor %}
               </td>
             </tr>
+            {% endif %}
             {% endfor %}
           </tbody>
         </table>
+        {% else %}
+        <p style="font-size:0.78rem;color:#64748b">当前没有带死格的方案，无需按需补录。</p>
+        {% endif %}
       </div>
       <div class="adjust-section">
         <h4>备注恢复</h4>
         <label style="font-size:0.82rem;color:#475569">
           <input type="checkbox" id="fixRemarkClear"> 清空全部备注剩余公务舱（恢复公式值）
         </label>
+      </div>
+      <div class="adjust-section">
+        <h4>最小修复（真跑求解）</h4>
+        <p style="font-size:0.74rem;color:#94a3b8">
+          按序真跑完整求解找最小修复组合：第 1 步只客座率 100%；未清零加备注全恢复；
+          仍未清零加全部死格按需补录并精简；必要时按需量 x1.5 上探。每步最多 25 秒，
+          总时长约 6 分钟封顶。搜索只读，不写任何数据；搜出组合预填进调整弹窗后，
+          仍由你点「确认并重跑」生效。
+        </p>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" id="minfixStart" onclick="startMinimalFix()">最小修复（真跑求解）</button>
+          <button type="button" class="btn btn-ghost" id="minfixCancel" style="display:none" onclick="cancelMinimalFix()">取消搜索</button>
+        </div>
+        <div id="minfixProgress" style="display:none"></div>
+        <div id="minfixResult" style="display:none"></div>
       </div>
     </div>
     <div class="modal-btns" style="margin-top:14px">
@@ -360,8 +395,8 @@ table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
   </div>
 </div>
 
-<!-- 一键修复建议补录量(全部方案,与死格预填同一口径,服务端实时计算) -->
-<script id="fixSuggest" type="application/json">{{ (matrix.suggest if matrix else {}) | tojson }}</script>
+<!-- 一键修复按需预填量(只含死格;与缺口指引条同一计算,服务端实时算) -->
+<script id="fixDemand" type="application/json">{{ (fix_demand or {}) | tojson }}</script>
 
 <!-- 已确认资源原文(弹窗提交时按机位编辑合并后整体回写,与资源确认页同一口径) -->
 <script id="adjustResources" type="application/json">{{ adjust_resources | tojson }}</script>
@@ -552,21 +587,34 @@ function submitAdjust() {
   document.getElementById('adjustForm').submit();
 }
 
-/* ── 一键修复(拍板 2026-12-31):批量预填入口,与死格点击同一弹窗组件 ──
-   规则杠杆客座率快捷档/方案多选联合补录(与死格预填同一口径,数字可改)/
-   备注恢复(清空全部备注帽);确认并重跑把选择预填进调整弹窗后走
-   submitAdjust 同一校验同一 POST /board/adjust,不加新写路径;
+/* ── 一键修复(拍板 2026-12-31 按需版):批量预填入口,与死格点击同一弹窗组件 ──
+   规则杠杆客座率快捷档/方案多选按需补录(只列死格方案的死舱位,预填量=
+   该格候选经过此格的待分人数,与缺口指引条同一计算;补录=现值+预填量,
+   数字可改)/备注恢复(清空全部备注帽);确认并重跑把选择预填进调整弹窗
+   后走 submitAdjust 同一校验同一 POST /board/adjust,不加新写路径;
    一项都不选时不许直接重跑。 */
-const FIX_SUGGEST = (function () {
-  try { return JSON.parse(document.getElementById('fixSuggest').textContent) || {}; }
+const FIX_DEMAND = (function () {
+  try { return JSON.parse(document.getElementById('fixDemand').textContent) || {}; }
   catch (e) { return {}; }
 })();
 function refreshFixMarks() {
   const ratio = document.getElementById('fixRatio');
   if (ratio) _markDirty(ratio, ratio.getAttribute('data-current'), true);
-  /* 方案联合补录与调整弹窗同一基线:原始上传确认值(已预订团位) */
+  /* 按需补录量是「现值+N」的加量:非空即标,提示 现值 -> 现值+N */
   document.querySelectorAll('#fixModal .fix-plan-input').forEach(function (inp) {
-    _markDirty(inp, _baselineFor(inp, inp.getAttribute('data-current')), false);
+    const v = inp.value.trim();
+    const dirty = !inp.disabled && v !== '';
+    inp.classList.toggle('modified', dirty);
+    const hint = _dirtyHint(inp);
+    if (!hint) return;
+    if (dirty && /^\d+$/.test(v)) {
+      const cur = (inp.getAttribute('data-current') || '').trim();
+      const base = /^\d+$/.test(cur) ? parseInt(cur, 10) : 0;
+      hint.textContent = '现值 ' + (cur === '' ? '空' : cur) + ' -> ' +
+                         (base + parseInt(v, 10));
+    } else {
+      hint.textContent = '';
+    }
   });
 }
 function openFixModal() {
@@ -586,6 +634,8 @@ function openFixModal() {
   document.getElementById('fixModal').style.display = 'flex';
 }
 function closeFixModal() {
+  /* 关面板即停止继续请求:搜索只读,停请求即停搜索 */
+  if (MINFIX.running) MINFIX.cancelled = true;
   document.getElementById('fixModal').style.display = 'none';
 }
 /* 客座率快捷档:选择即预填弹窗客座率字段(自定义输入同步,可再改) */
@@ -595,15 +645,16 @@ document.querySelectorAll('#fixModal .fix-ratio-pick').forEach(function (btn) {
     refreshFixMarks();
   });
 });
-/* 勾选方案:已预订 F/C/Y 预填建议量(服务端给值,数字可改);取消勾选清空停用 */
+/* 勾选方案:死舱位预填按需量(候选经过此格的待分人数,服务端给值,
+   数字可改);取消勾选清空停用 */
 document.querySelectorAll('#fixModal .fix-plan-check').forEach(function (cb) {
   cb.addEventListener('change', function () {
     const pid = cb.getAttribute('data-pid');
-    const suggest = FIX_SUGGEST[pid] || {};
+    const demand = FIX_DEMAND[pid] || {};
     document.querySelectorAll('#fixModal .fix-plan-input[data-pid="' + pid + '"]').forEach(function (inp) {
-      const v = suggest[inp.getAttribute('data-cabin')];
+      const cell = demand[inp.getAttribute('data-cabin')];
       inp.disabled = !cb.checked;
-      inp.value = (cb.checked && v !== undefined && v !== null) ? v : '';
+      inp.value = (cb.checked && cell) ? cell.candidates : '';
     });
     refreshFixMarks();
   });
@@ -622,10 +673,22 @@ function submitFix() {
     toast('请先选择修复项：客座率上限/勾选方案/备注恢复');
     return;
   }
+  /* 按需补录量校验:非空必须非负整数 */
+  let fixBad = null;
+  picked.forEach(function (pid) {
+    document.querySelectorAll('#fixModal .fix-plan-input[data-pid="' + pid + '"]').forEach(function (fin) {
+      const raw = fin.value.trim();
+      if (raw !== '' && !/^\d+$/.test(raw)) {
+        fixBad = '方案 ' + pid + ' 的补录量必须是非负整数,收到:' + raw;
+      }
+    });
+  });
+  if (fixBad) { toast(fixBad); return; }
   resetAdjustModal();
   if (ratioRaw !== '') {
     document.getElementById('adjustRatio').value = ratioRaw;
   }
+  /* 补录=现值+预填量(resetAdjustModal 已把弹窗格恢复现值,在此之上加量) */
   picked.forEach(function (pid) {
     document.querySelectorAll('#fixModal .fix-plan-input[data-pid="' + pid + '"]').forEach(function (fin) {
       const raw = fin.value.trim();
@@ -633,7 +696,11 @@ function submitFix() {
       const inp = document.querySelector(
         '#adjustModal .seat-edit[data-pid="' + pid + '"][data-field="已预订团位"][data-cabin="' +
         fin.getAttribute('data-cabin') + '"]');
-      if (inp) inp.value = raw;
+      if (inp) {
+        const cur = inp.value.trim();
+        const base = /^\d+$/.test(cur) ? parseInt(cur, 10) : 0;
+        inp.value = base + parseInt(raw, 10);
+      }
     });
   });
   if (remarkClear) {
@@ -643,6 +710,129 @@ function submitFix() {
   }
   refreshAdjustMarks();
   submitAdjust();
+}
+
+/* ── 最小修复(真跑求解):前端只发请求与显示,搜索顺序/停止/精简/上探
+   全部由后端状态机决定;每次请求真跑一步(≤25s),状态随响应往返;
+   取消=停止继续发请求(搜索只读,不写任何数据);总时长约 6 分钟前端
+   墙钟兜底(后端另有累计求解秒数上限)。搜出组合预填进调整弹窗,
+   仍由用户点「确认并重跑」生效。 */
+let MINFIX = {running: false, cancelled: false, state: null, startedAt: 0, combo: null};
+const MINFIX_TOTAL_MS = 6 * 60 * 1000;
+function _esc(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+  });
+}
+async function startMinimalFix() {
+  MINFIX = {running: true, cancelled: false, state: null, startedAt: Date.now(), combo: null};
+  document.getElementById('minfixStart').disabled = true;
+  document.getElementById('minfixCancel').style.display = '';
+  const prog = document.getElementById('minfixProgress');
+  const res = document.getElementById('minfixResult');
+  res.style.display = 'none';
+  res.innerHTML = '';
+  prog.style.display = '';
+  prog.textContent = '第 1 步求解中…';
+  try {
+    while (MINFIX.running) {
+      if (Date.now() - MINFIX.startedAt > MINFIX_TOTAL_MS) {
+        prog.textContent = '搜索总时长到上限(约 6 分钟),已停止;可重新开始。';
+        break;
+      }
+      const resp = await fetch('/session/{{ sid }}/board/minimal-fix', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({state: MINFIX.state}),
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (!resp.ok || !data) {
+        prog.textContent = (data && data.error) ? data.error
+          : ('搜索请求失败(HTTP ' + resp.status + '),登录状态可能已过期,请刷新后重试');
+        break;
+      }
+      if (data.progress && data.progress.message) prog.textContent = data.progress.message;
+      if (data.done) {
+        renderMinfixResult(data.result);
+        break;
+      }
+      MINFIX.state = data.state;
+      if (MINFIX.cancelled) {
+        prog.textContent = '已取消(搜索只读,未写入任何数据)。';
+        break;
+      }
+    }
+  } catch (e) {
+    prog.textContent = '搜索中断:' + e + '(搜索只读,未写入任何数据)';
+  }
+  MINFIX.running = false;
+  document.getElementById('minfixStart').disabled = false;
+  document.getElementById('minfixCancel').style.display = 'none';
+}
+function cancelMinimalFix() {
+  MINFIX.cancelled = true;
+}
+function renderMinfixResult(r) {
+  const res = document.getElementById('minfixResult');
+  if (!r) { res.style.display = 'none'; return; }
+  let html = '';
+  if (r.zeroed) {
+    html += '<p style="font-size:0.88rem;color:#166534;font-weight:600">已找到最小修复组合(真跑清零,共 '
+      + r.solves + ' 次求解)</p>';
+  } else {
+    html += '<p style="font-size:0.88rem;color:#b91c1c;font-weight:600">未找到清零组合;当前最优组合仍剩未分 '
+      + (r.unassigned === null ? '?' : r.unassigned) + ' 人(共 ' + r.solves + ' 次求解)</p>';
+  }
+  if (r.note) html += '<p style="font-size:0.74rem;color:#92400e">' + _esc(r.note) + '</p>';
+  html += '<ul style="font-size:0.8rem;margin:6px 0;padding-left:18px">';
+  (r.items || []).forEach(function (it) {
+    html += '<li style="margin-bottom:4px"><b>' + _esc(it.label) + '</b><br>'
+      + '<span style="color:#64748b;font-size:0.72rem">' + _esc(it.why) + '</span></li>';
+  });
+  html += '</ul>';
+  if (r.removed && r.removed.length) {
+    html += '<p style="font-size:0.74rem;color:#64748b">精简轮已撤除:'
+      + r.removed.map(function (s) { return _esc(s.label); }).join('、') + '(撤除后仍清零)</p>';
+  }
+  html += '<details style="font-size:0.74rem;color:#64748b"><summary>搜索过程(' + r.solves
+    + ' 次求解,累计 ' + Math.round(r.elapsed || 0) + ' 秒)</summary><ul style="padding-left:16px">';
+  (r.history || []).forEach(function (h) {
+    html += '<li>' + _esc(h.label) + ' → '
+      + (h.unassigned === null ? _esc(h.note || '未清零')
+         : ('未分 ' + h.unassigned + (h.note ? '(' + _esc(h.note) + ')' : '')))
+      + ' · ' + h.seconds + 's</li>';
+  });
+  html += '</ul></details>';
+  html += '<button type="button" class="btn btn-primary" style="margin-top:8px" '
+    + 'onclick="applyMinfixCombo()">采用该组合(预填进调整弹窗)</button>';
+  res.innerHTML = html;
+  res.style.display = '';
+  MINFIX.combo = r.combo;
+}
+/* 把搜出的组合预填进调整弹窗(补录=现值+量),仍由用户点「确认并重跑」生效 */
+function applyMinfixCombo() {
+  const combo = MINFIX.combo;
+  if (!combo) return;
+  closeFixModal();
+  openAdjustModal();  // 打开即恢复现值,在其上加组合
+  if (combo.ratio) document.getElementById('adjustRatio').value = combo.ratio;
+  (combo.supplements || []).forEach(function (sup) {
+    const inp = document.querySelector(
+      '#adjustModal .seat-edit[data-pid="' + sup.pid + '"][data-field="已预订团位"][data-cabin="' +
+      sup.cabin + '"]');
+    if (inp) {
+      const cur = inp.value.trim();
+      const base = /^\d+$/.test(cur) ? parseInt(cur, 10) : 0;
+      inp.value = base + parseInt(sup.amount, 10);
+    }
+  });
+  if (combo.remark_restore) {
+    document.querySelectorAll('#adjustModal .seat-edit[data-field="备注剩余公务舱"]').forEach(function (inp) {
+      inp.value = '';
+    });
+  }
+  refreshAdjustMarks();
 }
 </script>
 {% endif %}

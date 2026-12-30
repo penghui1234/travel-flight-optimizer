@@ -6,9 +6,10 @@
   输入/预填/修改标记不残留;死格预填只在当次打开生效;一键修复面板
   每次打开恢复初始(不勾不填无标记);两个入口同一弹窗组件同一提交回路;
 - 一键修复面板:位置在「调整机位」旁;居中弹窗规范(遮罩点关/取消在左
-  主按钮在右);规则杠杆客座率快捷档 90/95/100+自定义;方案多选列表含
-  全部方案(含 EK),勾选预填已预订 F/C/Y(总承运 x25% 向下取整,与死格
-  预填同一口径,数字可改);备注恢复开关=清空全部备注剩余公务舱;
+  主按钮在右);规则杠杆客座率快捷档 90/95/100+自定义;方案联合补录
+  按需版(拍板 2026-12-31):只列有死格的方案、每行只给死舱位预填框、
+  预填量=该格候选经过此格的待分人数(与缺口指引条同一计算)、
+  补录=现值+预填量,数字可改;备注恢复开关=清空全部备注剩余公务舱;
   确认并重跑走 submitAdjust 同一校验同一 POST /board/adjust,不加新
   写路径;一项都不选不许直接重跑;
 - 服务端建议量:matrix["suggest"] 覆盖全部方案,与死格预填同一口径;
@@ -168,26 +169,20 @@ def test_fix_button_next_to_adjust_button(client, store):
 
 
 def test_fix_panel_structure_and_modal_convention(client, store):
-    """面板规范:遮罩点关、取消在左主按钮在右、三段齐全、快捷档 90/95/100。"""
+    """面板规范:遮罩点关、取消在左主按钮在右、快捷档 90/95/100、备注恢复开关不变。"""
     html = _board_html(client, store)
     assert 'id="fixModal"' in html
     assert "if(event.target===this)closeFixModal()" in html
-    panel = html[html.index('id="fixModal"'):html.index('id="fixSuggest"')]
-    assert panel.index("取消") < panel.index("确认并重跑")
+    panel = html[html.index('id="fixModal"'):html.index('id="fixDemand"')]
+    # 底部按钮区:取消在左、确认并重跑在右(取最后一次出现,避开正文提及)
+    assert panel.rindex("取消") < panel.rindex("确认并重跑")
     # 规则杠杆:快捷档 + 自定义输入(带当前值比对基线)
     assert 'class="fix-ratio-pick" data-ratio="90"' in panel
     assert 'data-ratio="95"' in panel
     assert 'data-ratio="100"' in panel
     assert 'id="fixRatio"' in panel
     assert 'data-current="80"' in panel  # constraints.json 0.8 -> 80
-    # 方案多选:全部方案勾选列表(含 EK 北京-1),数量与方案数一致
-    assert panel.count('class="fix-plan-check"') == PAIR_COUNT
-    assert 'class="fix-plan-check" data-pid="PAIR-北京-1"' in panel
-    # 每方案 F/C/Y 预填格(初始停用,带现值比对基线 data-current)
-    assert panel.count("fix-plan-input") >= PAIR_COUNT * 3
-    assert 'data-pid="PAIR-北京-2" data-cabin="C"' in panel
-    assert 'data-current="15"' in panel  # 北京-2 已预订 C 现值 15
-    # 备注恢复开关
+    # 备注恢复开关不变
     assert 'id="fixRemarkClear"' in panel
     assert "清空全部备注剩余公务舱" in panel
 
@@ -208,11 +203,11 @@ def test_fix_suggest_payload_all_pairs(client, store):
     assert ek["suggest_reserved"] == matrix["suggest"]["PAIR-北京-1"]
 
 
-def test_fix_suggest_json_rendered_for_panel(client, store):
-    """面板拿到建议量 JSON(总承运缺失舱位不给建议的口径由服务端保证)。"""
+def test_fix_demand_json_rendered_for_panel(client, store):
+    """面板拿到按需预填量 JSON(只含死格,与缺口指引同一计算)。"""
     html = _board_html(client, store)
-    assert 'id="fixSuggest" type="application/json"' in html
-    assert '"F": 2' in html and '"C": 10' in html and '"Y": 76' in html
+    assert 'id="fixDemand" type="application/json"' in html
+    assert '"candidates"' in html and '"kind"' in html
 
 
 # ── 一键修复接线(同一弹窗组件同一写路径) ──────────────────────────────────
@@ -221,7 +216,8 @@ def test_fix_suggest_json_rendered_for_panel(client, store):
 def test_fix_prefill_wiring(client, store):
     """勾选预填(服务端给值/数字可改/取消勾选清空停用)、快捷档写入客座率。"""
     html = _board_html(client, store)
-    assert "FIX_SUGGEST[pid]" in html
+    assert "FIX_DEMAND[pid]" in html
+    assert "cell.candidates" in html
     assert "cb.addEventListener('change'" in html
     assert "inp.disabled = !cb.checked" in html
     assert "btn.addEventListener('click'" in html
@@ -229,8 +225,9 @@ def test_fix_prefill_wiring(client, store):
 
 
 def test_fix_confirm_goes_through_same_submit_path(client, store):
-    """确认并重跑:先恢复现值再批量预填进调整弹窗,走 submitAdjust 同一回路;
-    面板自身不带表单(不加新写路径);备注恢复=清空全部备注帽;一项不选不重跑。"""
+    """确认并重跑:先恢复现值再按需补录(现值+预填量)进调整弹窗,走
+    submitAdjust 同一回路;面板自身不带表单(不加新写路径);备注恢复=
+    清空全部备注帽;一项不选不重跑。"""
     html = _board_html(client, store)
     assert "function submitFix()" in html
     body = html[html.index("function submitFix()"):]
@@ -239,8 +236,11 @@ def test_fix_confirm_goes_through_same_submit_path(client, store):
     assert 'document.getElementById(\'adjustRatio\').value = ratioRaw' in body
     assert 'data-field="已预订团位"' in body
     assert "seat-edit[data-field=\"备注剩余公务舱\"]" in body
+    # 补录语义=现值+预填量(非负整数校验拦截非法输入)
+    assert "base + parseInt(raw, 10)" in body
+    assert "补录量必须是非负整数" in body
     # 面板无独立表单;全页只有 board/adjust 一个提交落点
-    panel = html[html.index('id="fixModal"'):html.index('id="fixSuggest"')]
+    panel = html[html.index('id="fixModal"'):html.index('id="fixDemand"')]
     assert "<form" not in panel
     assert html.count(f'action="/session/{SID}/board/adjust"') == 1
 
@@ -254,9 +254,10 @@ def test_dirty_marks_css_and_hint_slots(client, store):
     assert ".seat-edit.modified" in html
     assert "#dc2626" in html
     assert ".dirty-hint:empty" in html
-    # 提示槽数量 = 调整弹窗(每方案 7 格+客座率) + 一键修复(每方案 3 格+客座率)
+    # 提示槽数量 = 调整弹窗(每方案 7 格+客座率) + 一键修复(死舱位格+客座率;
+    # 本数据 18 个死舱位:Y6+C5+F7)
     assert html.count('<span class="dirty-hint"></span>') == (
-        PAIR_COUNT * 7 + 1 + PAIR_COUNT * 3 + 1
+        PAIR_COUNT * 7 + 1 + 18 + 1
     )
 
 
