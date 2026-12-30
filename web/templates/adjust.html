@@ -27,6 +27,10 @@
               padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
 .manual-bar label { display: block; font-size: 0.76rem; color: #475569; margin-bottom: 3px; }
 .manual-bar input { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 0.84rem; width: 80px; }
+.topup-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.topup-row select, .topup-row input { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 0.84rem; }
+.topup-row .topup-plan { flex: 1; min-width: 320px; }
+.topup-row .topup-qty { width: 96px; }
 {% endblock %}
 {% block content %}
 <div class="baseline-bar">
@@ -68,6 +72,24 @@
     </div>
     {% endfor %}
   </div>
+</div>
+
+<div class="card" id="customTopupCard">
+  <h2>自定义补录试算</h2>
+  <p style="font-size:0.85rem;color:#64748b;margin-top:4px;margin-bottom:12px">
+    从任务全部航班方案中任选方案与舱位补机位:<b>补录 N = 该方案该舱位「计划追加机位」现有值 +N(空白视为 0)</b>。
+    试算把叠加后的机位代入真实求解器,其余数据(备注、客座率上限、隐藏行排除)全部保持任务现状;
+    空白方案补了数就自然变为可用,不作特判。试算只跑内存,不改任务数据;「应用并重跑」才写回并触发重新求解。
+  </p>
+  <div id="topupRows"></div>
+  <div style="margin-top:4px">
+    <button type="button" class="btn btn-ghost btn-sm" onclick="addTopupRow()">+ 添加一行</button>
+  </div>
+  <div class="sc-actions">
+    <button type="button" class="btn btn-primary" onclick="runTopupTrial()">试算</button>
+    <button type="button" class="btn btn-success" id="topupApplyBtn" style="display:none" onclick="applyTopup()">应用并重跑</button>
+  </div>
+  <div class="sc-body" id="topupResult"></div>
 </div>
 
 <div class="card">
@@ -121,6 +143,9 @@
   <input type="hidden" name="scenario" value="custom">
   <input type="hidden" name="resources_json" id="manualResourcesJson">
   <input type="hidden" name="max_ratio_pct" id="manualMaxRatio">
+</form>
+<form id="topupApplyForm" method="post" action="/session/{{ sid }}/adjust/topup/apply" style="display:none">
+  <input type="hidden" name="topups" id="topupApplyTopups">
 </form>
 
 <script id="origResources" type="application/json">{{ resources_obj | tojson }}</script>
@@ -299,6 +324,145 @@ async function rerunManual() {
   });
 }
 
+/* ── 自定义补录试算卡:任选方案+舱位补录,叠加「计划追加机位」现有值 +N(空白视为 0) ── */
+const TOPUP_MAX_QTY = 2000;
+const TOPUP_PLANS = [];
+(function buildTopupPlans() {
+  const ports = JSON.parse(document.getElementById('itineraryPorts').textContent || '[]');
+  ports.forEach(function (port) {
+    (port.plans || []).forEach(function (plan) {
+      const legs = (plan.outbound || []).concat(plan.return || []);
+      const chain = legs.map(function (l) {
+        return (l.flight_no || '') + ' ' + (l.origin || '') + '→' + (l.destination || '');
+      }).join(' / ');
+      TOPUP_PLANS.push({
+        pair_id: plan.pair_id,
+        label: (plan.port || '') + ' 方案 ' + (plan.index || '') + ' · ' +
+               (plan.airlines || '未知航司') + (chain ? ' · ' + chain : ''),
+      });
+    });
+  });
+})();
+
+function topupError(msg) {
+  openModal('<div class="modal-title">自定义补录试算</div><div class="modal-body">' + esc(msg) + '</div>' +
+    '<div class="modal-btns"><button type="button" class="btn btn-primary" onclick="closeModal()">返回修改</button></div>');
+}
+
+function addTopupRow() {
+  if (!TOPUP_PLANS.length) {
+    topupError('本任务没有可选的航班方案数据(旧格式任务请用下方详细修改区)。');
+    return;
+  }
+  const rows = document.getElementById('topupRows');
+  const div = document.createElement('div');
+  div.className = 'topup-row';
+  div.innerHTML =
+    '<select class="topup-plan"><option value="">选择方案(方案名 · 航司 · 航段链)…</option>' +
+    TOPUP_PLANS.map(function (p) {
+      return '<option value="' + esc(p.pair_id) + '">' + esc(p.label) + '</option>';
+    }).join('') +
+    '</select>' +
+    '<select class="topup-cabin">' +
+    '<option value="Y">经济舱 (Y)</option><option value="C">公务舱 (C)</option><option value="F">头等舱 (F)</option>' +
+    '</select>' +
+    '<input type="text" inputmode="numeric" class="topup-qty" placeholder="补录数量">' +
+    '<button type="button" class="btn btn-ghost btn-sm" onclick="this.parentNode.remove()">删除</button>';
+  rows.appendChild(div);
+}
+
+/* 收集补录行:整行空白跳过;半填/非法值给居中模态框友好错误。 */
+function collectTopups() {
+  const rows = [...document.querySelectorAll('#topupRows .topup-row')];
+  const topups = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const pair = r.querySelector('.topup-plan').value;
+    const cabin = r.querySelector('.topup-cabin').value;
+    const raw = r.querySelector('.topup-qty').value.trim();
+    if (!pair && !raw) continue;
+    if (!pair) { topupError('第 ' + (i + 1) + ' 行:请选择方案'); return null; }
+    if (!/^\d+$/.test(raw)) { topupError('第 ' + (i + 1) + ' 行:补录数量必须是非负整数'); return null; }
+    const qty = parseInt(raw, 10);
+    if (qty <= 0) { topupError('第 ' + (i + 1) + ' 行:补录数量必须大于 0'); return null; }
+    if (qty > TOPUP_MAX_QTY) { topupError('第 ' + (i + 1) + ' 行:单行补录上限 ' + TOPUP_MAX_QTY + ',请拆分多行'); return null; }
+    topups.push({pair_id: pair, cabin: cabin, qty: qty});
+  }
+  if (!topups.length) {
+    topupError('请至少添加一行有效补录(方案 + 舱位 + 数量)');
+    return null;
+  }
+  return topups;
+}
+
+let _topupEstimate = null;
+
+async function runTopupTrial() {
+  const topups = collectTopups();
+  if (!topups) return;
+  const resultBox = document.getElementById('topupResult');
+  document.getElementById('topupApplyBtn').style.display = 'none';
+  _topupEstimate = null;
+  resultBox.innerHTML = '<span style="color:#2563eb">试算中(真实求解器,与预设场景卡同一时限口径)…</span>';
+  const fd = new FormData();
+  fd.append('topups', JSON.stringify(topups));
+  let data;
+  try {
+    const resp = await fetch('/session/' + SID + '/adjust/topup/whatif', {method: 'POST', body: fd});
+    data = await readJson(resp);
+  } catch (e) {
+    data = {error: '试算请求失败:' + e};
+  }
+  if (data.error) {
+    resultBox.innerHTML = '<span style="color:#b91c1c">' + esc(data.error) + '</span>';
+    return;
+  }
+  _topupEstimate = data;
+  const delta = data.delta_assigned;
+  const cls = delta > 0 ? 'up' : (delta < 0 ? 'down' : 'flat');
+  const sign = delta > 0 ? '+' + delta : String(delta);
+  let html = '<div class="sc-est"><span class="sc-delta ' + cls + '">预计多分 ' + sign + ' 人</span>' +
+    '<span style="font-size:0.82rem;color:#64748b">预计已分 ' + data.estimated.num_assigned +
+    ' / 未分 ' + data.estimated.num_unassigned +
+    '(相对基线 ' + data.baseline_assigned + ');求解状态 ' + esc(data.estimated.status) + '</span></div>';
+  if (data.estimated.status === 'INFEASIBLE') {
+    html += '<div style="color:#b91c1c;font-size:0.8rem">试算结果不可行:' + esc(data.estimated.message || '') + '</div>';
+  }
+  if (data.changes && data.changes.length) {
+    html += '<ul class="sc-changes">' + data.changes.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('') + '</ul>';
+  }
+  resultBox.innerHTML = html;
+  if (CAN_RERUN) {
+    document.getElementById('topupApplyBtn').style.display = 'inline-block';
+  } else {
+    html += '<div style="font-size:0.78rem;color:#9a3412;margin-top:6px">当前任务不在待决策状态,试算可用但暂不能应用重跑。</div>';
+    resultBox.innerHTML = html;
+  }
+}
+
+function applyTopup() {
+  const data = _topupEstimate;
+  if (!data) return;
+  if (!CAN_RERUN) {
+    openModal('<div class="modal-title">暂不能重跑</div><div class="modal-body">当前任务不在待决策状态,无法应用重跑。</div>' +
+      '<div class="modal-btns"><button type="button" class="btn btn-primary" onclick="closeModal()">知道了</button></div>');
+    return;
+  }
+  const changes = (data.changes && data.changes.length ? data.changes : ['(无参数变化)']);
+  const est = '预计多分 ' + (data.delta_assigned > 0 ? '+' + data.delta_assigned : data.delta_assigned) +
+    ' 人(预计已分 ' + data.estimated.num_assigned + ' / 未分 ' + data.estimated.num_unassigned + ',以重跑结果为准)';
+  uiConfirm({
+    title: '应用补录并重跑',
+    okLabel: '确认应用并重跑',
+    message: '本次补录明细(方案/舱位/原值→新值):\n' + changes.join('\n') + '\n\n' + est +
+      '\n\n确认后写回任务 resources.json 的「计划追加机位」字段(与机位表格编辑器同一字段同一语义),留存快照并直接触发重新求解。',
+    onOk: function () {
+      document.getElementById('topupApplyTopups').value = JSON.stringify(data.topups);
+      document.getElementById('topupApplyForm').submit();
+    }
+  });
+}
+
 function confirmRollback(index, summary) {
   uiConfirm({
     title: '回退到此版',
@@ -314,6 +478,7 @@ function confirmRollback(index, summary) {
 document.addEventListener('DOMContentLoaded', function () {
   SeatEditor.init(document.getElementById('seatEditor'),
                   JSON.parse(document.getElementById('itineraryPorts').textContent));
+  addTopupRow();
   runAllScenarios();
 });
 </script>

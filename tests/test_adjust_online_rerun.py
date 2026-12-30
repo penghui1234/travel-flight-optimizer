@@ -550,3 +550,198 @@ def test_rerun_path_keeps_uniform_limit(monkeypatch):
     assert result["status"] in ("OPTIMAL", "FEASIBLE")
     assert seen
     assert all(limit == 30.0 for limit in seen)
+
+
+# ── 自定义补录试算卡:叠加语义(空白方案/多行/多舱位)与输入校验 ────────────────
+
+
+def test_custom_topup_stacks_on_blank_and_existing():
+    """补录 N = 计划追加机位现有值 +N(空白视为 0);多行多方案多舱位按顺序叠加。"""
+    doc, changes = web_app._apply_custom_topup(_itinerary_doc(), [
+        {"pair_id": "PAIR-EK", "cabin": "Y", "qty": 76},
+        {"pair_id": "PAIR-EK", "cabin": "C", "qty": 10},
+        {"pair_id": "PAIR-AF", "cabin": "C", "qty": 20},
+    ])
+    payload = doc["resources"]["flight_pair"]
+    ek = next(p for p in payload if p["id"] == "PAIR-EK")["attrs"]
+    assert ek["计划追加机位"] == {"F": None, "C": 10, "Y": 76}
+    af = next(p for p in payload if p["id"] == "PAIR-AF")["attrs"]
+    assert af["计划追加机位"] == {"F": None, "C": 30, "Y": None}
+    assert any("PAIR-EK 计划追加机位 Y 舱:空白 → 76" in c for c in changes)
+    assert any("PAIR-AF 计划追加机位 C 舱:10 → 30" in c for c in changes)
+
+
+def test_custom_topup_same_pair_cabin_rows_accumulate():
+    """同方案同舱两行按顺序叠加(第二行在第一行结果上继续 +N)。"""
+    doc, changes = web_app._apply_custom_topup(_itinerary_doc(), [
+        {"pair_id": "PAIR-EK", "cabin": "Y", "qty": 5},
+        {"pair_id": "PAIR-EK", "cabin": "Y", "qty": 3},
+    ])
+    ek = next(p for p in doc["resources"]["flight_pair"]
+              if p["id"] == "PAIR-EK")["attrs"]
+    assert ek["计划追加机位"]["Y"] == 8
+    assert any("空白 → 5" in c for c in changes)
+    assert any("5 → 8" in c for c in changes)
+
+
+def test_custom_topup_does_not_touch_original_doc():
+    doc = _itinerary_doc()
+    web_app._apply_custom_topup(doc, [{"pair_id": "PAIR-EK", "cabin": "Y", "qty": 76}])
+    ek = next(p for p in doc["resources"]["flight_pair"]
+              if p["id"] == "PAIR-EK")["attrs"]
+    assert ek["计划追加机位"] == {"F": None, "C": None, "Y": None}
+
+
+@pytest.mark.parametrize("raw,needle", [
+    ("not-json", "合法 JSON"),
+    ("{}", "格式不正确"),
+    ("[]", "至少添加一行"),
+    ('[{"pair_id": "", "cabin": "Y", "qty": ""}]', "至少添加一行"),
+    ('[{"pair_id": "", "cabin": "Y", "qty": 5}]', "请选择方案"),
+    ('[{"pair_id": "NOPE", "cabin": "Y", "qty": 5}]', "不存在"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Q", "qty": 5}]', "舱位无效"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": 0}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": -1}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": 2001}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": 1.5}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": true}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y", "qty": "abc"}]', "1-2000"),
+    ('[{"pair_id": "PAIR-EK", "cabin": "Y"}]', "1-2000"),
+])
+def test_parse_custom_topups_rejects_bad_input(raw, needle):
+    topups, error = web_app._parse_custom_topups(raw, _itinerary_doc())
+    assert topups is None
+    assert needle in error
+
+
+def test_parse_custom_topups_accepts_string_qty_and_skips_blank_rows():
+    topups, error = web_app._parse_custom_topups(
+        '[{"pair_id": "", "cabin": "Y", "qty": ""},'
+        ' {"pair_id": "PAIR-EK", "cabin": "y", "qty": "76"},'
+        ' {"pair_id": "PAIR-AF", "cabin": "C", "qty": 20}]',
+        _itinerary_doc(),
+    )
+    assert error is None
+    assert topups == [
+        {"pair_id": "PAIR-EK", "cabin": "Y", "qty": 76},
+        {"pair_id": "PAIR-AF", "cabin": "C", "qty": 20},
+    ]
+
+
+# ── 自定义补录试算/应用端点:JSON 契约、落盘字段、快照留痕 ────────────────────
+
+
+def _fake_estimate(*args, **kwargs):
+    return {"status": "OPTIMAL", "num_assigned": 9,
+            "num_unassigned": 0, "convenience_score": 0}
+
+
+def test_topup_whatif_success_json_contract(client, store, monkeypatch):
+    _install_session(store)
+    monkeypatch.setattr(web_app, "_solve_docs_in_memory", _fake_estimate)
+    resp = client.post(f"/session/{SID}/adjust/topup/whatif", data={
+        "topups": json.dumps([{"pair_id": "PAIR-CA", "cabin": "Y", "qty": 76}]),
+    })
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["scenario"] == "custom_topup"
+    assert data["estimated"]["num_assigned"] == 9
+    assert data["baseline_assigned"] == 4
+    assert data["delta_assigned"] == 5
+    assert data["topups"] == [{"pair_id": "PAIR-CA", "cabin": "Y", "qty": 76}]
+    assert any("PAIR-CA 计划追加机位 Y 舱" in c for c in data["changes"])
+
+
+def test_topup_whatif_does_not_touch_session_data(client, store, monkeypatch):
+    _install_session(store)
+    monkeypatch.setattr(web_app, "_solve_docs_in_memory", _fake_estimate)
+    before = store[f"sessions/{SID}/resources.json"]
+    resp = client.post(f"/session/{SID}/adjust/topup/whatif", data={
+        "topups": json.dumps([{"pair_id": "PAIR-CA", "cabin": "Y", "qty": 76}]),
+    })
+    assert resp.status_code == 200
+    assert store[f"sessions/{SID}/resources.json"] is before
+
+
+def test_topup_whatif_empty_rows_gets_friendly_json_error(client, store):
+    _install_session(store)
+    resp = client.post(f"/session/{SID}/adjust/topup/whatif", data={"topups": "[]"})
+    assert resp.status_code == 400
+    assert resp.content_type.startswith("application/json")
+    assert "至少添加一行" in resp.get_json()["error"]
+
+
+def test_topup_whatif_route_exists_and_unauthenticated_gets_json_401():
+    anon = _anon_client()
+    resp = anon.post(f"/session/{SID}/adjust/topup/whatif",
+                     data={"topups": "[]"})
+    assert resp.status_code == 401  # 路由存在(非 404),且不是 302 跳登录页
+    assert resp.content_type.startswith("application/json")
+    assert resp.get_json()["code"] == "unauthorized"
+
+
+def test_topup_whatif_overrun_returns_json_504(client, store, monkeypatch):
+    _install_session(store)
+
+    def _slow_solve(*args, **kwargs):
+        time.sleep(2)
+        return _fake_estimate()
+
+    monkeypatch.setattr(web_app, "_solve_docs_in_memory", _slow_solve)
+    monkeypatch.setattr(web_app, "_WHATIF_WALL_BUDGET", 0.2)
+    resp = client.post(f"/session/{SID}/adjust/topup/whatif", data={
+        "topups": json.dumps([{"pair_id": "PAIR-CA", "cabin": "Y", "qty": 76}]),
+    })
+    assert resp.status_code == 504
+    assert resp.content_type.startswith("application/json")
+    assert resp.get_json()["code"] == "whatif_timeout"
+
+
+def test_topup_apply_writes_extra_snapshot_and_reruns(client, store):
+    _install_session(store)
+    edited = _legacy_resources_doc()
+    pair = next(p for p in edited["resources"]["flight_pair"] if p["id"] == "PAIR-CA")
+    pair["attrs"]["计划追加机位"] = {"F": None, "C": 10, "Y": None}
+    store[f"sessions/{SID}/resources.json"] = edited
+    resp = client.post(f"/session/{SID}/adjust/topup/apply", data={
+        "topups": json.dumps([
+            {"pair_id": "PAIR-CA", "cabin": "C", "qty": 5},
+            {"pair_id": "PAIR-CA", "cabin": "Y", "qty": 76},
+        ]),
+    })
+    assert resp.status_code == 302
+    written = store[f"sessions/{SID}/resources.json"]
+    written_pair = next(
+        p for p in written["resources"]["flight_pair"] if p["id"] == "PAIR-CA"
+    )
+    # 与机位表格编辑器同一字段同一语义:C 10+5=15,Y 空白+76=76。
+    assert written_pair["attrs"]["计划追加机位"] == {"F": None, "C": 15, "Y": 76}
+    index = store[f"sessions/{SID}/adjust_history/index.json"]
+    kinds = [v["kind"] for v in index["versions"]]
+    assert kinds == ["baseline", "custom_topup"]
+    assert any("10 → 15" in c for c in index["versions"][1]["changes"])
+    assert any("空白 → 76" in c for c in index["versions"][1]["changes"])
+    # fake-token 重跑落盘,任务直接到 done(跳过逐步确认页)。
+    assert store[f"sessions/{SID}/solve_result.json"]["num_assigned"] >= 0
+    assert f"sessions/{SID}/review_decision.json" not in store
+    assert store[f"sessions/{SID}/meta.json"]["step"] == "done"
+
+
+def test_topup_apply_rejects_invalid_rows(client, store):
+    _install_session(store)
+    before = store[f"sessions/{SID}/resources.json"]
+    resp = client.post(f"/session/{SID}/adjust/topup/apply", data={
+        "topups": json.dumps([{"pair_id": "PAIR-CA", "cabin": "Y", "qty": 0}]),
+    })
+    assert resp.status_code == 302
+    assert store[f"sessions/{SID}/resources.json"] is before
+    assert f"sessions/{SID}/adjust_history/index.json" not in store
+
+
+def test_adjust_page_renders_custom_topup_card(client, store):
+    _install_session(store)
+    resp = client.get(f"/session/{SID}/adjust")
+    assert resp.status_code == 200
+    assert "自定义补录试算".encode("utf-8") in resp.data
+    assert "adjust/topup/whatif".encode("utf-8") in resp.data
+    assert "addTopupRow".encode("utf-8") in resp.data
