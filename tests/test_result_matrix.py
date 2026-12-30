@@ -4,8 +4,8 @@
 覆盖:
 - 逐格分类:空白/EK 整案合并/备注=0/备注帽用尽/占满/活/活格受备注帽取小/共享段标记;
 - 与 pipeline.effective 有效机位计算逐格一致(同源,不重新实现);
-- 模板渲染:图例、口径一句话、EK 合并格、共享段去重说明、矩阵卡在未分配名单卡上方、无调整页入口;
-- 容错:stats.csv 缺失/旧格式任务显示友好占位,不 500;
+- 结果页模板:只留「机位看板」入口卡(不再内嵌大图)、入口卡在未分配名单卡上方、旧格式无入口、无调整页入口;
+- 容错:stats.csv 缺失时结果页入口照常(占位移至看板页)、旧格式任务不 500;
 - 客座率系数口径:无规则=1.0、缺参=0.8、禁用规则=1.0。
 """
 
@@ -407,54 +407,44 @@ def test_matrix_numbers_match_pipeline_effective(monkeypatch):
                 assert int(shown_used) == pair_used
 
 
-# ── 模板渲染 ──────────────────────────────────────────────────────────────
+# ── 模板渲染(结果页只留看板入口;看板页渲染见 test_matrix_board.py) ────────
 
 
-def test_result_page_renders_matrix_card(client, monkeypatch):
+def test_result_page_has_board_entry_without_big_matrix(client, monkeypatch):
     _install(monkeypatch)
     resp = client.get(f"/session/{SID}/result")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    # 卡片、图例、口径一句话;调整页下线后矩阵卡与未分配名单卡均无「在线调整」入口
-    assert 'id="matrix-card"' in html
+    # 矩阵大卡已搬至独立看板页:结果页只留入口卡,不再内嵌 39 格大图
+    assert 'id="matrix-board-entry"' in html
+    assert f'href="/session/{SID}/matrix"' in html
+    assert 'id="matrix-card"' not in html
+    assert '<table class="matrix-table">' not in html
+    assert "机位状态待求解后生成" not in html
+    # 入口卡仍在未分配名单卡上方;调整页下线口径不变:无 adjust 入口
+    assert html.index('id="matrix-board-entry"') < html.index("未分配名单")
     assert "在线调整" not in html
     assert f'href="/session/{SID}/adjust"' not in html
-    assert "图例" in html
-    assert "已预订团位+计划追加机位" in html
-    assert "当前客座率上限 80%" in html
-    # EK 合并格
-    assert 'colspan="3" class="m-ek"' in html
-    assert "EK 已预订+追加全空白 -&gt; 整案不可用" in html
-    # 逐格文案
-    assert "备注封死 3/3" in html
-    assert "占满 32/32" in html
-    assert "剩 7" in html
-    # 共享段小字与去重说明
-    assert "▲共享航班 AF1025" in html
-    assert "同一批机位与同一批人" in html
-    assert "去重" in html
-    # 矩阵卡在未分配名单卡上方
-    assert html.index('id="matrix-card"') < html.index("未分配名单")
 
 
-def test_result_page_matrix_placeholder_when_stats_missing(client, monkeypatch):
-    """产物缺失(stats.csv):友好占位,不 500。"""
+def test_result_page_board_entry_kept_when_stats_missing(client, monkeypatch):
+    """产物缺失(stats.csv):结果页入口照常(看板页内显示占位),不 500。"""
     _install(monkeypatch, stats=False)
     resp = client.get(f"/session/{SID}/result")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    assert 'id="matrix-card"' in html
-    assert "机位状态待求解后生成" in html
+    assert 'id="matrix-board-entry"' in html
     assert '<table class="matrix-table">' not in html
 
 
-def test_result_page_no_matrix_card_for_legacy(client, monkeypatch):
-    """旧格式任务(无预检/无 leg):不渲染矩阵卡。"""
+def test_result_page_no_board_entry_for_legacy(client, monkeypatch):
+    """旧格式任务(无预检/无 leg):结果页无看板入口。"""
     _install(monkeypatch, legacy=True)
     resp = client.get(f"/session/{SID}/result")
     assert resp.status_code == 200
     html = resp.data.decode("utf-8")
-    assert 'id="matrix-card"' not in html
+    assert 'id="matrix-board-entry"' not in html
+    assert f'/session/{SID}/matrix' not in html
 
 
 # ── 客座率系数口径 ────────────────────────────────────────────────────────

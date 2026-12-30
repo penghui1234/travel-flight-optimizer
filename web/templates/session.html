@@ -101,13 +101,23 @@
 {% elif step == 'done' %}
 <div class="card action-card">
   <p style="font-size:1.1rem;margin-bottom:16px">航班分配已完成</p>
-  <a href="/session/{{ sid }}/result" class="btn btn-success">查看结果</a>
+  <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+    <a href="/session/{{ sid }}/result" class="btn btn-success">查看结果</a>
+    {% if board_available %}
+    <a href="/session/{{ sid }}/matrix" class="btn btn-primary">机位看板</a>
+    {% endif %}
+  </div>
 </div>
 
 {% elif step == 'finished' %}
 <div class="card action-card">
   <p style="font-size:1.1rem;margin-bottom:16px">任务已完成</p>
-  <a href="/session/{{ sid }}/result" class="btn btn-primary">查看最终结果</a>
+  <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+    <a href="/session/{{ sid }}/result" class="btn btn-primary">查看最终结果</a>
+    {% if board_available %}
+    <a href="/session/{{ sid }}/matrix" class="btn btn-primary">机位看板</a>
+    {% endif %}
+  </div>
 </div>
 
 {% elif step == 'failed' %}
