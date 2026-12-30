@@ -105,7 +105,7 @@ AUTH_COOKIE_NAME = "cyts_token"
 _PUBLIC_PATHS = frozenset({"/login", "/auth/callback", "/logout"})
 # 返回 JSON 的 XHR 端点（非 /api/ 前缀）：鉴权失败/越权时必须给 JSON 错误，
 # 302 跳登录页会让浏览器 fetch().json() 拿到 HTML 报「is not valid JSON」。
-_XHR_JSON_PATH_RE = re.compile(r"^/session/[^/]+/adjust/whatif$")
+_XHR_JSON_PATH_RE = re.compile(r"^/session/[^/]+/adjust/(?:whatif|topup/whatif)$")
 
 # 强制使用当前区域的标准 S3 虚拟主机端点和 SigV4，避免旧式
 # s3-<region> 端点生成 SigV2 预签名 URL 后发生区域重定向。
@@ -1731,6 +1731,84 @@ def _apply_remark_restore(resources_doc):
     return doc, changes
 
 
+# 自定义补录试算:单行补录数量上限(防误填),舱位只收 F/C/Y。
+_CUSTOM_TOPUP_MAX_QTY = 2000
+_CUSTOM_TOPUP_CABINS = ("F", "C", "Y")
+
+
+def _parse_custom_topups(raw, resources_doc):
+    """解析自定义补录行:JSON 数组 [{pair_id, cabin, qty}];返回 (规范行列表, 错误)。
+
+    整行空白(未选方案且未填数量)跳过;全部为空、半填或值非法给友好错误。
+    qty 收 1.._CUSTOM_TOPUP_MAX_QTY 的整数(字符串数字一并收纳)。
+    """
+    try:
+        rows = json.loads(raw or "")
+    except json.JSONDecodeError:
+        return None, "补录数据不是合法 JSON"
+    if not isinstance(rows, list):
+        return None, "补录数据格式不正确"
+    cleaned = []
+    for r in rows:
+        if not isinstance(r, dict):
+            return None, "补录数据格式不正确"
+        pair_id = str(r.get("pair_id") or "").strip()
+        qty_raw = r.get("qty")
+        if not pair_id and (qty_raw is None or str(qty_raw).strip() == ""):
+            continue  # 整行空白跳过
+        cleaned.append(r)
+    if not cleaned:
+        return None, "请至少添加一行有效补录(方案 + 舱位 + 数量)"
+    payload = (resources_doc or {}).get("resources", resources_doc) or {}
+    pair_ids = {str(p.get("id")) for p in payload.get("flight_pair", []) or []}
+    topups = []
+    for i, r in enumerate(cleaned, 1):
+        pair_id = str(r.get("pair_id") or "").strip()
+        if not pair_id:
+            return None, f"第 {i} 行:请选择方案"
+        if pair_id not in pair_ids:
+            return None, f"第 {i} 行:方案 {pair_id} 不存在"
+        cabin = str(r.get("cabin") or "").strip().upper()
+        if cabin not in _CUSTOM_TOPUP_CABINS:
+            return None, f"第 {i} 行:舱位无效(只收 F/C/Y)"
+        qty = r.get("qty")
+        if isinstance(qty, str):
+            qty = qty.strip()
+            if not re.fullmatch(r"\d+", qty):
+                return None, f"第 {i} 行:补录数量必须是 1-{_CUSTOM_TOPUP_MAX_QTY} 的整数"
+            qty = int(qty)
+        if (isinstance(qty, bool) or not isinstance(qty, int)
+                or not (1 <= qty <= _CUSTOM_TOPUP_MAX_QTY)):
+            return None, f"第 {i} 行:补录数量必须是 1-{_CUSTOM_TOPUP_MAX_QTY} 的整数"
+        topups.append({"pair_id": pair_id, "cabin": cabin, "qty": qty})
+    return topups, None
+
+
+def _apply_custom_topup(resources_doc, topups):
+    """自定义补录:每行在该方案该舱位「计划追加机位」现有值上叠加 +N(空白视为 0)。
+
+    只改内存副本;其余数据(备注、上限、隐藏行排除)保持任务现状,
+    空白方案补了数就自然变为可用,不另行特判。多行按顺序叠加。
+    返回 (新资源文档, 修改明细)。
+    """
+    doc = copy.deepcopy(resources_doc)
+    payload = doc.get("resources", doc) or {}
+    pairs = {str(p.get("id")): p for p in payload.get("flight_pair", []) or []}
+    changes = []
+    for row in topups:
+        attrs = pairs[row["pair_id"]].setdefault("attrs", {})
+        extra = dict(attrs.get("计划追加机位") or {})
+        cabin = row["cabin"]
+        old = extra.get(cabin)
+        base = old if isinstance(old, int) and not isinstance(old, bool) else 0
+        new = base + row["qty"]
+        extra[cabin] = new
+        attrs["计划追加机位"] = extra
+        fmt = "空白" if old is None else old
+        changes.append(f"{row['pair_id']} 计划追加机位 {cabin} 舱:{fmt} → {new}")
+    return doc, changes
+
+
 def _adjust_scenario_patch(scenario, pct, constraints_doc, resources_doc):
     """按场景生成试算补丁:返回 (新约束, 新资源, 修改明细)。只改内存副本(拍板-④)。"""
     constraints_new = copy.deepcopy(constraints_doc)
@@ -2241,6 +2319,84 @@ def adjust_apply(sid):
     return _apply_and_rerun(
         sid, docs, constraints_new, resources_new, changes,
         kind=kind, summary=summary,
+    )
+
+
+@app.route("/session/<sid>/adjust/topup/whatif", methods=["POST"])
+def adjust_topup_whatif(sid):
+    """自定义补录试算:叠加计划追加机位后内存真实求解,不写任务数据(拍板-④)。
+
+    时限沿用阶段1 15s/阶段2/3 各 3s + 25s 墙钟(网关 ~30s),与预设场景卡一致;
+    未登录经 _XHR_JSON_PATH_RE 返回 JSON 401,超时/异常返回 JSON 可读错误。
+    """
+    try:
+        docs = _adjust_session_docs(sid)
+    except Exception as exc:
+        # S3/Dynamo 抖动也必须给 JSON(见 adjust_whatif 同源说明)。
+        return jsonify({"error": f"任务数据读取失败:{exc}"}), 500
+    if not docs:
+        return jsonify({"error": "任务数据不完整,无法试算"}), 400
+    topups, error = _parse_custom_topups(
+        request.form.get("topups", ""), docs["resources"]
+    )
+    if error:
+        return jsonify({"error": error}), 400
+    resources_new, changes = _apply_custom_topup(docs["resources"], topups)
+    holder = {}
+
+    def _run_trial():
+        try:
+            holder["estimate"] = _solve_docs_in_memory(
+                docs["constraints"], resources_new,
+                docs["preflight_report"], docs["confirmations"],
+                _WHATIF_STAGE1_LIMIT, _WHATIF_STAGE23_LIMIT,
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一落 JSON 错误
+            holder["error"] = exc
+
+    worker = threading.Thread(target=_run_trial, daemon=True)
+    worker.start()
+    worker.join(_WHATIF_WALL_BUDGET)
+    if worker.is_alive():
+        return jsonify({
+            "error": f"试算超时(超过 {int(_WHATIF_WALL_BUDGET)}s),请稍后重试",
+            "code": "whatif_timeout",
+        }), 504
+    if "error" in holder:
+        return jsonify({"error": f"试算失败:{holder['error']}"}), 500
+    estimate = holder["estimate"]
+    baseline = _load_s3_json(f"sessions/{sid}/solve_result.json") or {}
+    base_assigned = baseline.get("num_assigned", 0)
+    return jsonify({
+        "scenario": "custom_topup",
+        "topups": topups,
+        "changes": changes,
+        "estimated": estimate,
+        "baseline_assigned": base_assigned,
+        "delta_assigned": estimate.get("num_assigned", 0) - base_assigned,
+    })
+
+
+@app.route("/session/<sid>/adjust/topup/apply", methods=["POST"])
+def adjust_topup_apply(sid):
+    """自定义补录「应用并重跑」:计划追加机位叠加写回 + 留快照 + 触发重跑。
+
+    写回字段与机位表格编辑器同一语义同一字段(计划追加机位),规则保持任务现状。
+    """
+    docs = _adjust_session_docs(sid)
+    if not docs:
+        flash("任务数据不完整,无法应用调整", "error")
+        return redirect(url_for("result", sid=sid))
+    topups, error = _parse_custom_topups(
+        request.form.get("topups", ""), docs["resources"]
+    )
+    if error:
+        flash(f"自定义补录校验失败:{error}", "error")
+        return redirect(url_for("adjust_page", sid=sid))
+    resources_new, changes = _apply_custom_topup(docs["resources"], topups)
+    return _apply_and_rerun(
+        sid, docs, docs["constraints"], resources_new, changes,
+        kind="custom_topup", summary=f"自定义补录机位({len(topups)} 行)",
     )
 
 
